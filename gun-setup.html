@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trigger Happy Arcade - Gun Setup</title>
+<style>
+  html,body{margin:0;height:100%;background:#05060c;overflow:hidden;cursor:none;user-select:none}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>window.LIGHTGUN_NO_MOUSE = true;</script>
+<script src="lightgun-config.js"></script>
+<script src="lightgun-input.js"></script>
+<script>
+/* =====================================================================
+   GUN SETUP + TEST  (works with the light guns only - no keyboard needed)
+   1. Pull the trigger on the PLAYER 1 gun, press A, press B
+   2. Shoot the top-left target, then the bottom-right target
+   3. Point the gun away from the TV and pull the trigger (teaches "off screen")
+   4. Same for PLAYER 2 (or shoot ONE GUN ONLY)
+   Then it switches to a live test screen with both crosshairs.
+   Keyboard (optional): Esc = back to arcade, R = redo setup, S = skip player 2, D = download backup
+   ===================================================================== */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W = 0, H = 0;
+function resize() { W = cv.width = innerWidth; H = cv.height = innerHeight; }
+addEventListener('resize', resize); resize();
+const LG = window.LightGuns;
+const PCOL = ['#ff3b6b', '#3bd5ff'];
+const MENU = 'index.html';
+
+let mode = LG.config && LG.config.guns && LG.config.guns.length ? 'test' : 'wizard';
+let step = 'trig', player = 0, draft = [], msg = '', msgT = 0, flash = 0, doneT = 0;
+const prevRaw = {};
+let T = 0;
+
+function say(s) { msg = s; msgT = 3; }
+function beep(f = 880, d = 0.08) {
+  try { const ac = beep.ac || (beep.ac = new AudioContext()); const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = f; o.type = 'square'; g.gain.value = 0.06; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + d); } catch (e) { }
+}
+
+/* --------- helpers used while learning (before the new settings are saved) --------- */
+function rising(p) {
+  const prev = prevRaw[p.index] || [], now = p.buttons.map(b => b.pressed || b.value > 0.5), out = [];
+  now.forEach((v, i) => { if (v && !prev[i]) out.push(i); });
+  return out;
+}
+function draftAim(g, p) {
+  if (!g || !g.tl || !g.br) return null;
+  const rx = p.axes[g.pair * 2] || 0, ry = p.axes[g.pair * 2 + 1] || 0;
+  return { x: 0.1 + (rx - g.tl[0]) / (g.br[0] - g.tl[0]) * 0.8, y: 0.1 + (ry - g.tl[1]) / (g.br[1] - g.tl[1]) * 0.8 };
+}
+const BTN_SKIP = { x: 0.38, y: 0.72, w: 0.24, h: 0.1, label: 'ONE GUN ONLY' };
+function inBtn(b, x, y) { return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h; }
+
+function startWizard() { mode = 'wizard'; step = 'trig'; player = 0; draft = []; say(''); }
+function finish() {
+  const guns = draft.filter(Boolean).map(g => ({ id: g.id, rawIndex: g.rawIndex, trig: g.trig, a: g.a, b: g.b, pair: g.pair, tl: g.tl, br: g.br, off: g.off }));
+  LG.save({ version: 1, saved: new Date().toISOString(), platform: navigator.platform, guns });
+  mode = 'test'; doneT = 4; beep(660, 0.1); setTimeout(() => beep(990, 0.15), 120);
+}
+
+function wizardInput(pads) {
+  const g = draft[player];
+  for (const p of pads) {
+    if (!p) continue;
+    const r = rising(p);
+    if (!r.length) continue;
+    const other = draft[1 - player];
+    // the other player's gun can only press the on-screen buttons
+    if (other && p.index === other.rawIndex && p.id === other.id) {
+      if (player === 1 && step === 'trig' && r.includes(other.trig)) {
+        const a = draftAim(other, p);
+        if (a && inBtn(BTN_SKIP, a.x, a.y)) { draft.length = 1; finish(); }
+      }
+      continue;
+    }
+    if (step === 'trig') {
+      draft[player] = { id: p.id, rawIndex: p.index, trig: r[0] };
+      step = 'a'; beep(); continue;
+    }
+    if (!g || p.index !== g.rawIndex) continue;
+    const b = r[0];
+    if (step === 'a') { if (b === g.trig) { say('That was the trigger - press the A button'); continue; } g.a = b; step = 'b'; beep(); }
+    else if (step === 'b') { if (b === g.trig || b === g.a) { say('Press the B button (not the trigger or A)'); continue; } g.b = b; step = 'tl'; beep(); }
+    else if (b !== g.trig) { say('Use the TRIGGER for this step'); }
+    else if (step === 'tl') { g.tlRaw = [...p.axes]; step = 'br'; beep(990); }
+    else if (step === 'br') {
+      const a0 = g.tlRaw, a1 = [...p.axes];
+      const ch = q => Math.abs((a1[q * 2] || 0) - (a0[q * 2] || 0)) + Math.abs((a1[q * 2 + 1] || 0) - (a0[q * 2 + 1] || 0));
+      g.pair = a1.length >= 4 && ch(1) > ch(0) ? 1 : 0;
+      g.tl = [a0[g.pair * 2] || 0, a0[g.pair * 2 + 1] || 0];
+      g.br = [a1[g.pair * 2] || 0, a1[g.pair * 2 + 1] || 0];
+      if (Math.abs(g.br[0] - g.tl[0]) < 0.05 || Math.abs(g.br[1] - g.tl[1]) < 0.05) {
+        say('The aim did not change. Is the gun in GAMEPAD mode and calibrated? Try the targets again.');
+        step = 'tl'; beep(200, 0.25); continue;
+      }
+      step = 'off'; beep(990);
+    }
+    else if (step === 'off') {
+      g.off = [p.axes[g.pair * 2] || 0, p.axes[g.pair * 2 + 1] || 0];
+      beep(1200);
+      if (player === 0) { player = 1; step = 'trig'; } else finish();
+    }
+  }
+}
+
+/* --------- test screen buttons (shoot them with either gun, or click) --------- */
+const TBTN = [
+  { x: 0.06, y: 0.84, w: 0.25, h: 0.1, label: 'REDO SETUP', act: () => startWizard() },
+  { x: 0.375, y: 0.84, w: 0.25, h: 0.1, label: 'SAVE BACKUP FILE', act: () => download() },
+  { x: 0.69, y: 0.84, w: 0.25, h: 0.1, label: 'BACK TO ARCADE', act: () => { location.href = MENU; } }
+];
+const shots = [];
+const prevTrig = [false, false];
+function testInput() {
+  for (let s = 0; s < 2; s++) {
+    const st = LG.state[s];
+    const pulled = st.connected && st.trigger && !prevTrig[s];
+    prevTrig[s] = st.connected && st.trigger;
+    if (!pulled) continue;
+    shots.push({ x: st.x, y: st.y, s, t: 0.5, off: st.offscreen }); beep(st.offscreen ? 300 : 700, 0.05);
+    if (!st.offscreen) for (const b of TBTN) if (inBtn(b, st.x, st.y)) { b.act(); break; }
+  }
+}
+addEventListener('pointerdown', e => {
+  if (!e.isTrusted) return;      // fake mouse from the guns is handled above
+  const x = e.clientX / W, y = e.clientY / H;
+  if (mode === 'test') for (const b of TBTN) if (inBtn(b, x, y)) b.act();
+});
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'escape') location.href = MENU;
+  else if (k === 'r') startWizard();
+  else if (k === 'd') download();
+  else if (k === 's' && mode === 'wizard' && player === 1) { draft.length = 1; finish(); }
+});
+function download() {
+  const cfg = LG.config; if (!cfg) { say('Nothing to save yet'); return; }
+  const text = '/* TRIGGER HAPPY ARCADE - saved light gun settings. Keep next to index.html. */\nwindow.LIGHTGUN_CONFIG = ' + JSON.stringify(cfg, null, 2) + ';\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+  a.download = 'lightgun-config.js'; document.body.appendChild(a); a.click(); a.remove();
+  say('Saved lightgun-config.js to Downloads - copy it next to index.html');
+}
+
+/* --------- drawing --------- */
+function font(px, bold = true) { ctx.font = (bold ? 'bold ' : '') + Math.round(px) + 'px "Courier New", monospace'; }
+function text(s, x, y, col = '#fff', px = 28, align = 'center') { font(px); ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y); }
+function cross(x, y, col, r = 26, label) {
+  ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+  ctx.moveTo(x - r * 1.6, y); ctx.lineTo(x - r * 0.4, y); ctx.moveTo(x + r * 0.4, y); ctx.lineTo(x + r * 1.6, y);
+  ctx.moveTo(x, y - r * 1.6); ctx.lineTo(x, y - r * 0.4); ctx.moveTo(x, y + r * 0.4); ctx.lineTo(x, y + r * 1.6); ctx.stroke();
+  if (label) text(label, x + r + 10, y - r - 6, col, 20, 'left');
+}
+function target(fx, fy, col) {
+  const x = fx * W, y = fy * H, pulse = 1 + Math.sin(T * 6) * 0.08;
+  ['#fff', col, '#fff', col].forEach((c, i) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, (44 - i * 11) * pulse, 0, 7); ctx.fill(); });
+}
+function button(b, hot) {
+  const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
+  ctx.fillStyle = hot ? '#2a2f55' : '#141830'; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = hot ? '#fff' : '#5b6299'; ctx.lineWidth = 3; ctx.strokeRect(x, y, w, h);
+  text(b.label, x + w / 2, y + h / 2, '#fff', Math.min(30, h * 0.38));
+}
+function rawPanel(pads, y0) {
+  font(16, false); ctx.textAlign = 'left';
+  let y = y0;
+  const list = pads.filter(Boolean);
+  if (!list.length) { text('No gamepads seen yet - pull a trigger to wake the guns up.', W / 2, y + 10, '#8890c0', 20); return; }
+  for (const p of list) {
+    const tag = (LG.state[0].connected && LG.state[0].rawIndex === p.index) ? 'P1 ' : (LG.state[1].connected && LG.state[1].rawIndex === p.index) ? 'P2 ' : '';
+    ctx.fillStyle = '#8890c0'; ctx.fillText(`${tag}#${p.index}  ${p.id.slice(0, 70)}  ${p.mapping || ''}`, 30, y);
+    y += 22; let x = 30;
+    p.axes.forEach((v, i) => { ctx.fillStyle = '#222842'; ctx.fillRect(x, y - 8, 90, 14); ctx.fillStyle = '#7cf'; ctx.fillRect(x + 45, y - 8, v * 45, 14); ctx.fillStyle = '#ccd'; ctx.fillText(`a${i} ${v.toFixed(3)}`, x, y + 18); x += 110; });
+    x += 10;
+    p.buttons.forEach((b, i) => { const on = b.pressed || b.value > 0.5; ctx.fillStyle = on ? '#ffd23b' : '#222842'; ctx.fillRect(x, y - 8, 26, 22); ctx.fillStyle = on ? '#000' : '#889'; ctx.fillText(String(i), x + 4, y + 8); x += 30; });
+    y += 44;
+  }
+}
+
+function drawWizard(pads) {
+  const pc = PCOL[player], g = draft[player];
+  text('GUN SETUP', W / 2, H * 0.07, '#fff', 46);
+  text(`PLAYER ${player + 1}`, W / 2, H * 0.14, pc, 40);
+  const lines = {
+    trig: player === 0 ? ['Pull the TRIGGER on the', 'PLAYER 1 gun'] : ['Pull the TRIGGER on the', 'PLAYER 2 gun'],
+    a: ['Press the A button'], b: ['Press the B button'],
+    tl: ['Shoot the TOP-LEFT target'], br: ['Shoot the BOTTOM-RIGHT target'],
+    off: ['Point the gun AWAY from the TV', '(at the floor) and pull the trigger']
+  }[step];
+  lines.forEach((l, i) => text(l, W / 2, H * 0.36 + i * 54, '#fff', 44));
+  const order = ['trig', 'a', 'b', 'tl', 'br', 'off'], si = order.indexOf(step);
+  order.forEach((s, i) => { ctx.fillStyle = i < si ? pc : i === si ? '#fff' : '#2a2f4a'; ctx.beginPath(); ctx.arc(W / 2 + (i - 2.5) * 40, H * 0.2, 10, 0, 7); ctx.fill(); });
+  if (step === 'tl') target(0.1, 0.1, pc);
+  if (step === 'br') { target(0.9, 0.9, pc); }
+  if (step === 'trig' && player === 1) {
+    button(BTN_SKIP, false);
+    text('(shoot this with the PLAYER 1 gun if you only have one gun)', W / 2, (BTN_SKIP.y + BTN_SKIP.h) * H + 26, '#8890c0', 20);
+  }
+  // show the player 1 crosshair while setting up player 2, using the new settings
+  const g0 = draft[0];
+  if (player === 1 && g0) { const p = pads.find(q => q && q.index === g0.rawIndex && q.id === g0.id); const a = p && draftAim(g0, p); if (a) cross(a.x * W, a.y * H, PCOL[0], 22, 'P1'); }
+  text('Every gun is wired a little differently - this teaches the arcade how yours report.', W / 2, H * 0.55, '#8890c0', 20);
+  rawPanel(pads, H * 0.6);
+}
+
+function drawTest() {
+  text('GUN TEST', W / 2, H * 0.07, '#fff', 46);
+  if (doneT > 0) text('SETTINGS SAVED', W / 2, H * 0.14, '#7dff9b', 34);
+  else text('Aim around the screen. Shoot off-screen to check reload / A + B exit.', W / 2, H * 0.14, '#8890c0', 22);
+  for (let s = 0; s < 2; s++) {
+    const st = LG.state[s], x = s === 0 ? W * 0.27 : W * 0.73, col = PCOL[s];
+    text(`PLAYER ${s + 1}`, x, H * 0.24, col, 34);
+    if (!st.connected) { text(s === 1 && LG.config && LG.config.guns.length < 2 ? 'not set up' : 'not connected', x, H * 0.3, '#667', 24); continue; }
+    const lamp = (on, l, dx) => { ctx.fillStyle = on ? col : '#1c2038'; ctx.beginPath(); ctx.arc(x + dx, H * 0.31, 22, 0, 7); ctx.fill(); text(l, x + dx, H * 0.31, on ? '#000' : '#556', 18); };
+    lamp(st.trigger, 'TRG', -70); lamp(st.a, 'A', 0); lamp(st.b, 'B', 70);
+    text(st.offscreen ? 'OFF SCREEN' : `x ${st.x.toFixed(3)}  y ${st.y.toFixed(3)}`, x, H * 0.38, st.offscreen ? '#ffd23b' : '#ccd', 22);
+    if (st.a && st.b) text('A + B held: shoot off screen = back to menu', x, H * 0.43, '#ffd23b', 18);
+  }
+  const hotOf = b => [0, 1].some(s => LG.state[s].connected && !LG.state[s].offscreen && inBtn(b, LG.state[s].x, LG.state[s].y));
+  TBTN.forEach(b => button(b, hotOf(b)));
+  rawPanel(LG.raw(), H * 0.5);
+  for (const sh of shots) { ctx.globalAlpha = sh.t * 2; ctx.strokeStyle = PCOL[sh.s]; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(Math.min(Math.max(sh.x, 0.01), 0.99) * W, Math.min(Math.max(sh.y, 0.01), 0.99) * H, 60 * (1 - sh.t), 0, 7); ctx.stroke(); ctx.globalAlpha = 1; }
+  for (let s = 0; s < 2; s++) { const st = LG.state[s]; if (st.connected && !st.offscreen) cross(st.x * W, st.y * H, PCOL[s], 26, 'P' + (s + 1)); }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now; T += dt;
+  const pads = LG.raw();
+  if (mode === 'wizard') wizardInput(pads); else testInput();
+  for (const p of pads) if (p) prevRaw[p.index] = p.buttons.map(b => b.pressed || b.value > 0.5);
+  for (const sh of shots) sh.t -= dt; while (shots.length && shots[0].t <= 0) shots.shift();
+  if (doneT > 0) doneT -= dt; if (msgT > 0) msgT -= dt;
+  ctx.fillStyle = '#05060c'; ctx.fillRect(0, 0, W, H);
+  if (mode === 'wizard') drawWizard(pads); else drawTest();
+  if (msgT > 0) text(msg, W / 2, H * 0.97, '#ffd23b', 22);
+  else text('Esc = back to arcade   R = redo   D = save backup', W / 2, H * 0.97, '#3a3f60', 16);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -13,6 +13,10 @@
 <canvas id="c"></canvas>
 <!-- games/catalog.js is written by tools/scan-games.py (start-arcade.sh runs it). It lists every folder in games/. -->
 <script src="games/catalog.js"></script>
+<!-- light guns in gamepad mode: player order, buttons and aim are cleaned up here. Hold TRIGGER + A + B for 2 s (or press G) for gun setup. -->
+<script>window.ARCADE_MENU = true;</script>
+<script src="lightgun-config.js"></script>
+<script src="lightgun-input.js"></script>
 <script>
 'use strict';
 /* =====================================================================
