@@ -9,9 +9,22 @@
      Gamepad ..... hold Select + Start
 
    OpenFIRE default mouse mode: Trigger = left click, A = right click, B = middle click.
+   OpenFIRE gamepad mode: handled by lightgun-input.js (loaded below), same A + B combo.
    ===================================================================== */
 (function () {
   var MENU_URL = '../../index.html';
+
+  /* load the shared light gun input layer (+ optional saved settings file) next to index.html */
+  (function () {
+    var me = document.currentScript && document.currentScript.src;
+    var base = me ? me.replace(/arcade-back\.js.*$/, '') : '../../';
+    if (window.LightGuns) return;
+    ['lightgun-config.js', 'lightgun-input.js'].forEach(function (f) {
+      var s = document.createElement('script'); s.src = base + f; s.async = false;
+      s.onerror = function () { s.remove(); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+  })();
   var EDGE = 0.04;          // how close to a screen edge (fraction of the screen) still counts as "off screen"
   var ESC_HOLD_MS = 1000;
 
@@ -65,12 +78,23 @@
     if (e.key === 'Escape' && escTimer) { clearTimeout(escTimer); escTimer = null; }
   }, true);
 
-  /* ---------- gamepad: Select + Start held ---------- */
+  /* ---------- light guns in gamepad mode: A + B held, trigger pulled off screen ----------
+     (plain gamepads: hold Select + Start) */
+  var prevTrig = [false, false];
   (function poll() {
-    var ps = navigator.getGamepads ? navigator.getGamepads() : [];
+    var LG = window.LightGuns;
+    if (LG) {
+      for (var s = 0; s < 2; s++) {
+        var g = LG.state[s];
+        var pulled = g.connected && g.trigger && !prevTrig[s];
+        prevTrig[s] = g.connected && g.trigger;
+        if (pulled && g.a && g.b && g.offscreen) go();
+      }
+    }
+    var ps = LG ? LG.pads() : (navigator.getGamepads ? navigator.getGamepads() : []);
     for (var i = 0; i < ps.length; i++) {
       var p = ps[i];
-      if (p && p.buttons[8] && p.buttons[9] && p.buttons[8].pressed && p.buttons[9].pressed) go();
+      if (p && !p.lightgun && p.buttons[8] && p.buttons[9] && p.buttons[8].pressed && p.buttons[9].pressed) go();
     }
     requestAnimationFrame(poll);
   })();
