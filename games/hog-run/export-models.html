@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>HOG RUN - Export custom models</title>
+<style>body{background:#06101c;color:#e8f2ff;font:18px/1.5 system-ui,sans-serif;padding:40px;max-width:760px}
+button{font:600 18px system-ui;padding:12px 22px;border-radius:8px;border:2px solid #ffd24a;background:#16243a;color:#ffd24a;cursor:pointer}
+li{margin:4px 0}.ok{color:#7dffb0}.warn{color:#ffd24a}</style></head>
+<body>
+<h1>HOG RUN - export custom models</h1>
+<p>Models loaded on the MODELS screen live in this browser, not in the game folder.
+This saves all of them into <b>custom_models.js</b> so they travel with the game (repo, Pi).
+Open this page from the same HOG RUN folder and browser you used to load the models.</p>
+<ul id="list"><li>Reading this browser's saved models…</li></ul>
+<p><button id="go" disabled>SAVE custom_models.js</button></p>
+<p id="msg"></p>
+<script>
+const list = document.getElementById('list'), go = document.getElementById('go'), msg = document.getElementById('msg');
+let recs = {};
+function b64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+const r = indexedDB.open('hogrun', 1);
+r.onupgradeneeded = () => r.result.createObjectStore('models');
+r.onerror = () => { list.innerHTML = '<li class="warn">Could not open browser storage.</li>'; };
+r.onsuccess = () => {
+  const d = r.result;
+  if (!d.objectStoreNames.contains('models')) { list.innerHTML = '<li class="warn">No custom models saved in this browser.</li>'; return; }
+  const c = d.transaction('models', 'readonly').objectStore('models').openCursor();
+  c.onsuccess = () => {
+    const cur = c.result;
+    if (cur) { if (cur.value && cur.value.buf) recs[cur.key] = cur.value; cur.continue(); return; }
+    const ids = Object.keys(recs);
+    list.innerHTML = ids.length ? ids.map(id => `<li class="ok"><b>${id.toUpperCase()}</b>: ${recs[id].name} (${(recs[id].buf.byteLength / 1048576).toFixed(1)} MB)</li>`).join('')
+      : '<li class="warn">No custom models saved in this browser. (Open this page from the folder you play HOG RUN from.)</li>';
+    go.disabled = !ids.length;
+  };
+};
+go.onclick = () => {
+  const o = {};
+  for (const id in recs) { const x = recs[id]; o[id] = { name: x.name, rot: x.rot || 0, tilt: x.tilt || 0, scale: x.scale || 1, b64: b64(x.buf) }; }
+  const text = '/* HOG RUN custom models - keep next to index.html. */\nwindow.HOG_CUSTOM = ' + JSON.stringify(o) + ';\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+  a.download = 'custom_models.js'; document.body.appendChild(a); a.click(); a.remove();
+  msg.innerHTML = '<span class="ok">Saved custom_models.js to your Downloads folder.</span>';
+};
+</script>
+</body></html>
