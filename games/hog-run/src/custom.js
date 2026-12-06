@@ -32,15 +32,37 @@ async function tx(mode, fn) {
   const d = await db();
   return new Promise((res, rej) => { const t = d.transaction('models', mode); const s = t.objectStore('models'); const out = fn(s); t.oncomplete = () => res(out.result); t.onerror = () => rej(t.error); });
 }
+// ---------------------------------------------------------------- packed models (custom_models.js)
+// EXPORT on the MODELS screen saves every custom model into custom_models.js. Kept next to
+// index.html, it gives every computer (the Pi too) the same models with no setup.
+// Models loaded on this machine's MODELS screen still win over the packed ones.
+const b64ToBuf = (b) => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; };
+function bufToB64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+export function packed() {
+  const out = {}, P = window.HOG_CUSTOM || {};
+  for (const id in P) { const r = P[id]; if (r && r.b64) out[id] = { name: r.name, buf: b64ToBuf(r.b64), rot: r.rot || 0, tilt: r.tilt || 0, scale: r.scale || 1, packed: true }; }
+  return out;
+}
+export function exportFile(recs) {
+  const o = {};
+  for (const id in recs) { const r = recs[id]; if (r && r.buf) o[id] = { name: r.name, rot: r.rot || 0, tilt: r.tilt || 0, scale: r.scale || 1, b64: bufToB64(r.buf) }; }
+  const text = '/* HOG RUN custom models - made by EXPORT on the MODELS screen. Keep next to index.html. */\nwindow.HOG_CUSTOM = ' + JSON.stringify(o) + ';\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+  a.download = 'custom_models.js'; document.body.appendChild(a); a.click(); a.remove();
+  return Object.keys(o).length;
+}
 export async function loadAll() {
+  const out = packed();
   try {
     const d = await db();
-    return await new Promise((res) => {
-      const out = {}; const t = d.transaction('models', 'readonly'); const c = t.objectStore('models').openCursor();
-      c.onsuccess = () => { const cur = c.result; if (cur) { out[cur.key] = cur.value; cur.continue(); } else res(out); };
+    const stored = await new Promise((res) => {
+      const o = {}; const t = d.transaction('models', 'readonly'); const c = t.objectStore('models').openCursor();
+      c.onsuccess = () => { const cur = c.result; if (cur) { o[cur.key] = cur.value; cur.continue(); } else res(o); };
       c.onerror = () => res({});
     });
-  } catch (e) { console.warn('custom models unavailable', e); return {}; }
+    for (const k in stored) { if (stored[k] && stored[k].builtin) delete out[k]; else out[k] = stored[k]; }
+  } catch (e) { console.warn('custom models unavailable', e); }
+  return out;
 }
 export const saveSlot = (id, rec) => tx('readwrite', s => s.put(rec, id));
 export const clearSlot = (id) => tx('readwrite', s => s.delete(id));
@@ -167,7 +189,7 @@ export function openUI({ base, builtin, records, onClose }) {
   <div class="main"><div class="view"><div class="legend">Blue outline: built-in size &nbsp;·&nbsp; Yellow arrow: front (the way it faces you)</div></div>
   <div class="note"></div>
   <div class="row"><button data-a="load" class="gold">LOAD .GLB…</button><button data-a="rot">TURN 90°</button><button data-a="tilt">STAND UPRIGHT</button>
-  <button data-a="smaller">SMALLER</button><button data-a="bigger">BIGGER</button><button data-a="reset">USE BUILT-IN</button><span style="flex:1"></span><button data-a="done" class="gold">DONE</button></div>
+  <button data-a="smaller">SMALLER</button><button data-a="bigger">BIGGER</button><button data-a="reset">USE BUILT-IN</button><button data-a="export" title="Save all custom models into custom_models.js for the arcade folder">EXPORT</button><span style="flex:1"></span><button data-a="done" class="gold">DONE</button></div>
   <div class="msg"></div></div><input type="file" accept=".glb,model/gltf-binary" style="display:none">`;
   document.body.appendChild(el);
   const list = el.querySelector('.list'), view = el.querySelector('.view'), note = el.querySelector('.note'), msg = el.querySelector('.msg'), file = el.querySelector('input');
@@ -221,7 +243,8 @@ export function openUI({ base, builtin, records, onClose }) {
     else if (a === 'rot') { rc.rot = ((rc.rot || 0) + 1) % 4; await store(); }
     else if (a === 'tilt') { rc.tilt = ((rc.tilt || 0) + 1) % 4; await store(); }
     else if (a === 'smaller' || a === 'bigger') { rc.scale = Math.max(0.2, Math.min(5, (rc.scale || 1) * (a === 'bigger' ? 1.1 : 1 / 1.1))); await store(); }
-    else if (a === 'reset') { delete recs[cur]; buf = null; dirty = true; try { await clearSlot(cur); } catch (e) { } drawList(); show(); }
+    else if (a === 'reset') { delete recs[cur]; buf = null; dirty = true; try { if ((window.HOG_CUSTOM || {})[cur]) await saveSlot(cur, { builtin: true }); else await clearSlot(cur); } catch (e) { } drawList(); show(); }
+    else if (a === 'export') { const n = exportFile(recs); msg.textContent = n ? `Saved custom_models.js (${n} model${n > 1 ? 's' : ''}) to Downloads - put it in the hog-run folder next to index.html.` : 'No custom models to export.'; }
   };
   function close() { alive = false; r.dispose(); el.remove(); st.remove(); onClose(dirty); }
   let ang = 0.6, last = performance.now();

@@ -85,8 +85,11 @@ CUSTOM MODELS
     with legs apart works best. A Jackal with a Mixamo skeleton keeps its own rig.
   - Ghost/Banshee/Shade/Watchtower keep their own textures (no Covenant shader).
   - USE BUILT-IN puts the original back. DONE reloads the game with your changes.
-  - Files are stored in this browser's storage on that machine only (not in the folder),
-    so load them once on the Pi itself. Clearing the browser's site data removes them.
+  - Files are stored in this browser's storage on that machine only (not in the folder).
+    EXPORT saves them all into custom_models.js - put that file next to index.html and
+    every computer (the Pi too) gets the same models. Models loaded on a machine's own
+    MODELS screen still take priority there. export-models.html does the same export for
+    an older copy of the game.
 
 FILES
   index.html, game.js, assets.js (models/textures/sfx/banner packed in), music/ (streamed)
