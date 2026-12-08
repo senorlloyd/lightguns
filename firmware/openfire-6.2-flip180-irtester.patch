@@ -1,0 +1,87 @@
+diff --git a/OpenFIREmain/OpenFIREcommon.cpp b/OpenFIREmain/OpenFIREcommon.cpp
+index e62c08d..8af5d1f 100644
+--- a/OpenFIREmain/OpenFIREcommon.cpp
++++ b/OpenFIREmain/OpenFIREcommon.cpp
+@@ -6,6 +6,7 @@
+  * @copyright GNU Lesser General Public License
+  */ 
+ 
++#define CAMERA_ROTATED_180  // custom build: camera mounted upside down in these guns
+ #include <Arduino.h>
+ #include <Wire.h>
+ #ifdef ARDUINO_ARCH_RP2040
+@@ -650,9 +651,31 @@ void FW_Common::GetPosition()
+     if(dfrIRPos != nullptr) {
+         int error = dfrIRPos->basicAtomic(DFRobotIRPositionEx::Retry_2);
+         if(error == DFRobotIRPositionEx::Error_Success) {
++            #ifdef CAMERA_ROTATED_180
++            // Custom build: this gun's camera is mounted upside down, so rotate every
++            // seen IR point 180 degrees (mirror X across 0-1023 and Y across 0-767)
++            // before the layout and perspective math sees it.
++            static int flipX[4], flipY[4];
++            const int *rawX = dfrIRPos->xPositions(), *rawY = dfrIRPos->yPositions();
++            const int seenMask = dfrIRPos->seen();
++            for(int i = 0; i < 4; ++i) {
++                if(seenMask & (1 << i)) { flipX[i] = 1023 - rawX[i]; flipY[i] = 767 - rawY[i]; }
++                else                    { flipX[i] = rawX[i];        flipY[i] = rawY[i]; }
++            }
++            const int *camX = flipX, *camY = flipY;
++            #else
++            const int *camX = dfrIRPos->xPositions(), *camY = dfrIRPos->yPositions();
++            #endif
++            // custom IR tester: ~60 lines/s of "IR,seenMask,x0,y0,x1,y1,x2,y2,x3,y3,sens"
++            if(rawIRStream && millis() - rawIRLast >= 16) {
++                rawIRLast = millis();
++                Serial.printf("IR,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", dfrIRPos->seen(),
++                    camX[0], camY[0], camX[1], camY[1], camX[2], camY[2], camX[3], camY[3],
++                    (int)OF_Prefs::profiles[OF_Prefs::currentProfile].irSens);
++            }
+             // if diamond layout, or square
+             if(OF_Prefs::profiles[OF_Prefs::currentProfile].irLayout) {
+-                OpenFIREdiamond.begin(dfrIRPos->xPositions(), dfrIRPos->yPositions(), dfrIRPos->seen());
++                OpenFIREdiamond.begin(camX, camY, dfrIRPos->seen());
+                 OpenFIREper.warp(OpenFIREdiamond.X(0), OpenFIREdiamond.Y(0),
+                                 OpenFIREdiamond.X(1), OpenFIREdiamond.Y(1),
+                                 OpenFIREdiamond.X(2), OpenFIREdiamond.Y(2),
+@@ -661,7 +684,7 @@ void FW_Common::GetPosition()
+                                 res_y / 2, res_x / 2,
+                                 res_y, res_x, res_y / 2);
+             } else {
+-                OpenFIREsquare.begin(dfrIRPos->xPositions(), dfrIRPos->yPositions(), dfrIRPos->seen());
++                OpenFIREsquare.begin(camX, camY, dfrIRPos->seen());
+                 OpenFIREper.warp(OpenFIREsquare.X(0), OpenFIREsquare.Y(0),
+                                 OpenFIREsquare.X(1), OpenFIREsquare.Y(1),
+                                 OpenFIREsquare.X(2), OpenFIREsquare.Y(2),
+diff --git a/OpenFIREmain/OpenFIREcommon.h b/OpenFIREmain/OpenFIREcommon.h
+index 88d5927..86a499e 100644
+--- a/OpenFIREmain/OpenFIREcommon.h
++++ b/OpenFIREmain/OpenFIREcommon.h
+@@ -146,6 +146,9 @@ public:
+ 
+     // timer will set this to 1 when the IR position can update
+     static inline volatile unsigned int irPosUpdateTick = 0;
++    // custom IR tester: when set, GetPosition() streams raw camera points over USB serial
++    static inline bool rawIRStream = false;
++    static inline unsigned long rawIRLast = 0;
+ 
+     // Amount of IR points seen from last camera poll
+     static inline unsigned int lastSeen = 0;
+diff --git a/OpenFIREmain/OpenFIREserial.cpp b/OpenFIREmain/OpenFIREserial.cpp
+index 41bd7bb..20ef8f7 100644
+--- a/OpenFIREmain/OpenFIREserial.cpp
++++ b/OpenFIREmain/OpenFIREserial.cpp
+@@ -328,7 +328,13 @@ void OF_Serial::SerialProcessing()
+                 OF_FFB::autofireDoubleLengthWait = Serial.read() - '0';
+                 break;
+               // Remap player numbers
+-              case 'R':
++              // Custom IR tester: "Z1" = stream raw camera points, "Z0" = stop
++        case 'Z':
++          FW_Common::rawIRStream = (Serial.read() == '1');
++          if(FW_Common::rawIRStream) Serial.println("IRTEST,ON");
++          else Serial.println("IRTEST,OFF");
++          break;
++        case 'R':
+               {
+                 char serialInput = Serial.read();
+                 if(serialInput >= '1' && serialInput <= '4') {
