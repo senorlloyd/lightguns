@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trigger Happy Arcade - IR Camera Tester</title>
+<style>
+  :root { --bg:#0b0d12; --panel:#151922; --line:#2a3140; --txt:#e6e9ef; --dim:#8a93a6; --ok:#3ddc84; --warn:#ffcc33; --bad:#ff4d5e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.4 system-ui,"Segoe UI",sans-serif; display:flex; height:100vh; }
+  #side { width:330px; padding:18px; background:var(--panel); border-right:1px solid var(--line); overflow:auto; }
+  #main { flex:1; display:flex; align-items:center; justify-content:center; padding:18px; }
+  h1 { font-size:18px; margin:0 0 4px; } .sub { color:var(--dim); font-size:13px; margin-bottom:16px; }
+  button { width:100%; padding:11px; margin:4px 0; border:0; border-radius:8px; font-weight:700; font-size:15px; cursor:pointer; background:#2f6fed; color:#fff; }
+  button.secondary { background:#2a3140; } button:disabled { opacity:.45; cursor:default; }
+  .stat { display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--line); }
+  .stat b { font-variant-numeric:tabular-nums; }
+  #verdict { margin:14px 0; padding:12px; border-radius:8px; background:#1d2330; font-weight:600; }
+  .dots { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:10px 0; }
+  .dot { text-align:center; padding:8px 0; border-radius:6px; background:#222836; font-weight:700; }
+  .dot small { display:block; font-weight:400; color:var(--dim); font-size:11px; }
+  .bar { height:8px; background:#222836; border-radius:4px; overflow:hidden; margin-top:4px; } .bar i { display:block; height:100%; }
+  canvas { background:#000; border:1px solid var(--line); border-radius:6px; max-width:100%; max-height:100%; }
+  .help { color:var(--dim); font-size:13px; margin-top:14px; } .help b { color:var(--txt); }
+  label { display:flex; gap:8px; align-items:center; color:var(--dim); font-size:13px; margin:8px 0; }
+  #log { font:12px ui-monospace,monospace; color:var(--dim); white-space:pre-wrap; margin-top:10px; max-height:90px; overflow:auto; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>IR Camera Tester</h1>
+  <div class="sub">For the OpenFIRE <b>IR tester</b> firmware. Use Chrome or Edge.</div>
+  <button id="connect">Connect gun (USB)</button>
+  <button id="disconnect" class="secondary" disabled>Disconnect</button>
+  <label><input type="checkbox" id="mirror" checked> Show as seen from behind the gun</label>
+  <label><input type="checkbox" id="trails" checked> Show trails</label>
+
+  <div class="dots" id="dots"></div>
+  <div class="stat"><span>Dots seen now</span><b id="nowSeen">-</b></div>
+  <div class="stat"><span>All 4 seen (last 3 s)</span><b id="all4">-</b></div>
+  <div class="stat"><span>Updates / sec</span><b id="rate">-</b></div>
+  <div class="stat"><span>IR sensitivity setting</span><b id="sens">-</b></div>
+  <div class="stat"><span>Dot spread (width × height)</span><b id="spread">-</b></div>
+  <div id="verdict">Connect the gun to begin.</div>
+
+  <div class="help">
+    <b>How to use:</b> close the OpenFIRE App, plug in one gun, click <b>Connect</b> and pick its COM port.
+    Stand where you play and aim at the middle of the screen.<br><br>
+    Each colored box is one emitter. The bar under it shows how often it was seen over the last 3 seconds,
+    so a flickering bar means that emitter is weak or at the edge of the view.
+    The frame is the camera's whole view. Dots near the frame edge are close to dropping out.<br><br>
+    <b>Tip:</b> the IR sensitivity setting is in the OpenFIRE App (Default / High / Max).
+  </div>
+  <div id="log"></div>
+</div>
+<div id="main"><canvas id="cv" width="1024" height="768"></canvas></div>
+
+<script>
+const COLORS = ['#ff4d5e', '#3ddc84', '#2fa8ff', '#ffcc33'];
+const SENS = ['Default', 'High', 'Max'];
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+let port = null, reader = null, keepReading = false;
+let cur = null;                         // latest frame {seen, pts:[[x,y]...], sens}
+const hist = [];                        // recent frames for stats {t, seen}
+const trails = [[], [], [], []];
+
+$('dots').innerHTML = COLORS.map((c, i) => `<div class="dot" style="color:${c}">#${i + 1}<small id="pct${i}">-</small><div class="bar"><i id="bar${i}" style="width:0;background:${c}"></i></div></div>`).join('');
+
+function log(m) { $('log').textContent = (m + '\n' + $('log').textContent).slice(0, 2000); }
+
+async function connect() {
+  if (!('serial' in navigator)) { alert('This browser has no Web Serial. Use Chrome or Edge.'); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 9600 });   // USB serial ignores the rate
+    // DTR on: some boards only send when the port looks "open"
+    try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch (e) { }
+    $('connect').disabled = true; $('disconnect').disabled = false;
+    $('verdict').textContent = 'Connected. Starting the camera stream...';
+    keepReading = true; readLoop();
+    await send('Z1');
+    setTimeout(() => { if (!cur) $('verdict').innerHTML = '<span style="color:var(--warn)">No camera data yet.</span> Is this gun running the IR tester firmware, and is the OpenFIRE App closed?'; }, 2500);
+  } catch (e) { log('Connect failed: ' + e.message); }
+}
+async function send(txt) {
+  if (!port || !port.writable) return;
+  const w = port.writable.getWriter(); await w.write(new TextEncoder().encode(txt)); w.releaseLock();
+}
+async function disconnect() {
+  keepReading = false;
+  try { await send('Z0'); } catch (e) { }
+  try { if (reader) await reader.cancel(); } catch (e) { }
+  try { await port.close(); } catch (e) { }
+  port = null; cur = null; $('connect').disabled = false; $('disconnect').disabled = true;
+  $('verdict').textContent = 'Disconnected.';
+}
+async function readLoop() {
+  const dec = new TextDecoder(); let buf = '';
+  while (port && port.readable && keepReading) {
+    reader = port.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl; while ((nl = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, nl).trim()); buf = buf.slice(nl + 1); }
+        if (buf.length > 4000) buf = '';
+      }
+    } catch (e) { log('Read error: ' + e.message); break; }
+    finally { reader.releaseLock(); }
+  }
+}
+function handle(line) {
+  if (line.startsWith('IRTEST')) { log(line); return; }
+  if (!line.startsWith('IR,')) return;
+  const v = line.split(',').slice(1).map(Number);
+  if (v.length < 9 || v.some(isNaN)) return;
+  const seen = v[0], pts = [];
+  for (let i = 0; i < 4; i++) pts.push([v[1 + i * 2], v[2 + i * 2]]);
+  cur = { seen, pts, sens: v[9] };
+  const t = performance.now(); hist.push({ t, seen });
+  while (hist.length && t - hist[0].t > 3000) hist.shift();
+  for (let i = 0; i < 4; i++) if (seen & (1 << i)) { trails[i].push([pts[i][0], pts[i][1], t]); }
+  for (const tr of trails) while (tr.length && t - tr[0][2] > 1500) tr.shift();
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const W = cv.width, H = cv.height, mir = $('mirror').checked;
+  const X = x => mir ? W - x : x;          // firmware's camera X runs opposite to the screen
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  // grid + safe zone
+  ctx.strokeStyle = '#1b2230'; ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 128) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 128) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  ctx.strokeStyle = 'rgba(255,204,51,.35)'; ctx.setLineDash([10, 8]); ctx.strokeRect(W * 0.08, H * 0.08, W * 0.84, H * 0.84); ctx.setLineDash([]);
+  ctx.strokeStyle = '#444'; ctx.beginPath(); ctx.moveTo(W / 2 - 20, H / 2); ctx.lineTo(W / 2 + 20, H / 2); ctx.moveTo(W / 2, H / 2 - 20); ctx.lineTo(W / 2, H / 2 + 20); ctx.stroke();
+  ctx.fillStyle = '#556'; ctx.font = '16px system-ui'; ctx.fillText('camera view (1024 × 768)  ·  dashed box = edge warning zone  ·  + = where the gun points', 12, H - 12);
+  const now = performance.now();
+  if (!cur) { updatePanel(); return; }
+  if ($('trails').checked) trails.forEach((tr, i) => tr.forEach(p => { ctx.globalAlpha = Math.max(0, 1 - (now - p[2]) / 1500) * 0.5; ctx.fillStyle = COLORS[i]; ctx.fillRect(X(p[0]) - 2, p[1] - 2, 4, 4); }));
+  ctx.globalAlpha = 1;
+  const vis = [];
+  for (let i = 0; i < 4; i++) {
+    const on = cur.seen & (1 << i), [x, y] = cur.pts[i];
+    if (!on) continue;
+    vis.push([X(x), y]);
+    ctx.fillStyle = COLORS[i]; ctx.shadowColor = COLORS[i]; ctx.shadowBlur = 25;
+    ctx.beginPath(); ctx.arc(X(x), y, 14, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui'; ctx.fillText('#' + (i + 1), X(x) + 18, y - 14);
+    ctx.fillStyle = '#9aa'; ctx.font = '13px ui-monospace,monospace'; ctx.fillText(x + ',' + y, X(x) + 18, y + 4);
+  }
+  if (vis.length === 4) {                 // outline in convex order
+    const cx = vis.reduce((s, p) => s + p[0], 0) / 4, cy = vis.reduce((s, p) => s + p[1], 0) / 4;
+    vis.sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+    ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2; ctx.beginPath(); vis.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); ctx.stroke();
+  }
+  updatePanel(vis);
+}
+function updatePanel(vis = []) {
+  if (!cur) return;
+  const n = [0, 1, 2, 3].filter(i => cur.seen & (1 << i)).length;
+  $('nowSeen').textContent = n + ' / 4';
+  const frames = hist.length || 1, all4 = hist.filter(h => (h.seen & 15) === 15).length;
+  $('all4').textContent = Math.round(all4 / frames * 100) + '%';
+  $('rate').textContent = Math.round(hist.length / 3);
+  $('sens').textContent = SENS[cur.sens] ?? cur.sens;
+  for (let i = 0; i < 4; i++) {
+    const p = hist.filter(h => h.seen & (1 << i)).length / frames * 100;
+    $('pct' + i).textContent = Math.round(p) + '%'; $('bar' + i).style.width = p + '%';
+  }
+  if (vis.length >= 2) {
+    const xs = vis.map(p => p[0]), ys = vis.map(p => p[1]);
+    $('spread').textContent = Math.round(Math.max(...xs) - Math.min(...xs)) + ' × ' + Math.round(Math.max(...ys) - Math.min(...ys));
+  } else $('spread').textContent = '-';
+  // plain-language verdict
+  const pct = all4 / frames, edge = vis.some(([x, y]) => x < 1024 * 0.08 || x > 1024 * 0.92 || y < 768 * 0.08 || y > 768 * 0.92);
+  let v;
+  if (pct > 0.95 && !edge) v = '<span style="color:var(--ok)">All 4 emitters solid.</span> The camera side is fine; calibration should work from here.';
+  else if (pct > 0.95 && edge) v = '<span style="color:var(--warn)">All 4 seen, but some are near the edge of the view.</span> Step back a little or move the emitters closer together.';
+  else if (n === 4 || pct > 0.3) v = '<span style="color:var(--warn)">Emitters are flickering in and out.</span> Check the boxes above: a low % is a weak or badly-aimed emitter. Try Max sensitivity, aim that holder at you, or add brightness.';
+  else if (n >= 1) v = `<span style="color:var(--bad)">Only ${n} of 4 seen.</span> The missing ones are out of view (too far apart / too close to the TV) or too dim from here. Try the cardboard test or point the gun at the missing side.`;
+  else v = '<span style="color:var(--bad)">No emitters seen.</span> Are the LEDs powered? Check with a phone camera.';
+  $('verdict').innerHTML = v;
+}
+$('connect').onclick = connect; $('disconnect').onclick = disconnect;
+addEventListener('beforeunload', () => { if (port) send('Z0'); });
+draw();
+</script>
+</body>
+</html>

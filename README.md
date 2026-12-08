@@ -25,3 +25,9 @@ Raspberry Pi Imager, plug the Pi into the TV, SSH in from the PC, then:
 Drop a folder with an `index.html` into `games/`, add
 `<script src="../../arcade-back.js"></script>` before `</body>`, and run `tools/scan-games.py`
 (`start-arcade.sh` and `scan-games.bat` run it for you). Optional `game.json` / `thumb.jpg` set the menu card.
+
+## IR camera tester
+`ir-tester.html` (online: https://senorlloyd.github.io/lightguns/ir-tester.html) shows what a gun's
+camera sees: each emitter, how often it's seen, and whether it's near the edge of the view.
+Needs the IR tester firmware from `firmware/` and Chrome or Edge. Close the OpenFIRE App first,
+click **Connect gun**, and pick the gun's COM port.
