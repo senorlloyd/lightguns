@@ -13,23 +13,26 @@
 <canvas id="c" width="1920" height="1080"></canvas>
 <script>
 /* =========================================================
-   GLASS FACTORY v2 — a light gun game for the OpenFIRE system
-   Gun = mouse (aim) + left click (trigger).
-   Shoot defective glass. Let good glass ship. Belt speeds up.
+   GLASS FACTORY v3 — a light gun game for the OpenFIRE system
+   Two light guns (through ../../arcade-games.js), or mouse (aim) + left click (trigger).
+   Shoot defective glass, plus whatever the work order on the hanging sign rejects. Let the rest ship.
+   Every second shift ends in a clearance: smash everything.
    Keys: F fullscreen · P/Esc pause · M mute · G lite/full effects
    ========================================================= */
 
 /* ---------------- DIFFICULTY TUNING (edit these) ---------------- */
 const TUNE = {
-  shiftLen: 25,          // seconds per shift (v1 was 40)
-  baseSpeed: 190,        // belt speed in shift 1, px/sec (v1 was 150)
-  speedPerShift: 0.20,   // +20% of base speed every shift (v1 was 0.14)
-  maxSpeed: 640,         // belt speed cap
-  line2Shift: 2,         // shift when the second belt switches on (v1 was 3)
-  subtlePerShift: 0.20,  // how fast defects shrink each shift (v1 was 0.14)
-  minSeverity: 0.3,      // smallest a defect can get
-  strikeBackEvery: 2,    // a strike is cleared every N shifts
-  maxStrikes: 5
+  shiftLen: 20,          // seconds of glass per shift
+  baseSpeed: 180,        // belt speed in shift 1, px/sec
+  speedPerShift: 0.13,   // +13% of base speed every shift
+  maxSpeed: 600,         // belt speed cap
+  gapMin: 215, gapMax: 330, // distance between pieces of glass, px
+  subtlePerShift: 0.08,  // how fast defects shrink each shift
+  minSeverity: 0.55,     // smallest a defect can get
+  strikeBackEvery: 1,    // a strike is cleared every N shifts
+  rushEvery: 2,          // a clearance after every N shifts
+  rushLen: 10,           // seconds of clearance
+  maxStrikes: 6
 };
 
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
@@ -141,14 +144,16 @@ const SHAPES = {
   pane:  { pts:[[-80,0],[-80,-190],[80,-190],[80,0]], rim:1, body:[-66,66,-176,-14], R:3 }
 };
 for (const k in SHAPES){ const s = SHAPES[k]; s.x0 = Math.min(...s.pts.map(p => p[0])); s.x1 = Math.max(...s.pts.map(p => p[0])); }
-const TINTS = [[150,215,255],[100,230,150],[250,170,70],[125,150,255]];
+const TINTS = [[120,200,255],[80,230,130],[255,165,55],[190,115,255]], TINT_NAME = ['BLUE','GREEN','AMBER','PURPLE'];
+const TYPE_NAME = { bottle:'BOTTLE', jar:'JAR', wine:'WINE GLASS', vase:'VASE', pane:'PANE' }, TYPE_PL = { bottle:'BOTTLES', jar:'JARS', wine:'WINE GLASSES', vase:'VASES', pane:'PANES' };
+const SIZE = { bottle:1.12, jar:1.42, wine:1.15, vase:1.12, pane:1.08 };   // bigger glass reads better from the couch
 const DEFECT_NAME = { crack:'CRACK', chip:'CHIP', cloudy:'CLOUDY', bubbles:'BUBBLES', crooked:'CROOKED' };
 
 function genCrack(b, sev, count){
   const [x0,x1,y0,y1] = b, lines = [];
   for (let c = 0; c < count; c++){
     let x = rand(x0, x1), y = rand(y0, y1), a = rand(0, TAU);
-    const segs = 4 + Math.round(5 * sev), len = 8 + 10 * sev, main = [[x, y]];
+    const segs = 4 + Math.round(5 * sev), len = 11 + 12 * sev, main = [[x, y]];
     for (let i = 0; i < segs; i++){
       a += rand(-0.9, 0.9); x = clamp(x + Math.cos(a) * len, x0, x1); y = clamp(y + Math.sin(a) * len, y0, y1); main.push([x, y]);
       if (Math.random() < 0.35 * sev){
@@ -199,9 +204,9 @@ function strokeLinesOn(c, lines){ c.beginPath(); for (const L of lines){ c.moveT
 // Each piece of glass is painted once into its own sprite, so it can look rich and still be cheap to draw.
 function buildSprite(it, withHot){
   const pad = 36, sh = it.sh, col = it.col, lc = it.lc, top = it.by0;
-  const w = Math.ceil(it.bx1 - it.bx0 + pad * 2), h = Math.ceil(-top + pad + 26);
+  const z = Math.max(1, it.sc), w = Math.ceil(it.bx1 - it.bx0 + pad * 2), h = Math.ceil(-top + pad + 26); it.sw = w; it.shh = h;
   it.ox = -it.bx0 + pad; it.oy = -top + pad;
-  const mk = () => { const cc = mkCanvas(w, h), g = cc.getContext('2d'); g.translate(it.ox, it.oy); g.lineJoin = 'round'; g.lineCap = 'round'; return [cc, g]; };
+  const mk = () => { const cc = mkCanvas(Math.ceil(w * z), Math.ceil(h * z)), g = cc.getContext('2d'); g.scale(z, z); g.translate(it.ox, it.oy); g.lineJoin = 'round'; g.lineCap = 'round'; return [cc, g]; };
   const [spr, c] = mk(), cloudy = it.defect === 'cloudy', a = cloudy ? 0.6 : 0.28, hk = cloudy ? 0.45 : 1;
   const x0 = sh.x0, sw = sh.x1 - sh.x0;
   let g;
@@ -246,7 +251,7 @@ function buildSprite(it, withHot){
     c.fillStyle = 'rgba(255,255,255,0.95)'; c.fillRect(b[0] - b[2] * 0.4, b[1] - b[2] * 0.5, 1.6, 1.6);
   }
   if (it.cracks.length){
-    c.strokeStyle = 'rgba(0,0,0,0.5)'; c.lineWidth = it.crackW + 2; strokeLinesOn(c, it.cracks);
+    c.save(); c.shadowColor = 'rgba(255,80,30,1)'; c.shadowBlur = 14 * z; c.strokeStyle = 'rgba(255,95,40,0.85)'; c.lineWidth = it.crackW + 4; strokeLinesOn(c, it.cracks); c.restore();
     c.strokeStyle = 'rgba(255,255,255,0.96)'; c.lineWidth = it.crackW; strokeLinesOn(c, it.cracks);
   }
   c.restore();
@@ -270,35 +275,37 @@ function buildSprite(it, withHot){
   }
 }
 
+const GOOD = {};
 function makeItem(type, o){
   const sh = SHAPES[type], sev = o.sev || 1, defect = o.defect || null;
   const pts = sh.pts.map(p => [p[0], p[1], 0]);
   const body = sh.body;
-  const it = { type, sh, defect, sev, golden: !!o.golden, belt: o.belt || null, x: o.x, y: o.y, sc: o.scale || 1, k: 0,
-               heat: 0, alive: true, cracks: [], bubbles: [], speck: null, crackW: 1 + 2 * sev, t: Math.random() * 10, label: o.label || null };
+  const it = { type, sh, defect, sev, golden: !!o.golden, belt: o.belt || null, x: o.x, y: o.y, sc: o.scale || SIZE[type], ti: o.ti, tank: null, k: 0,
+               heat: 0, alive: true, cracks: [], bubbles: [], speck: null, crackW: 1.8 + 2.4 * sev, t: Math.random() * 10, label: o.label || null };
   it.rimA = pts[sh.rim]; it.rimB = pts[sh.rim + 1];
   if (defect === 'chip'){
     const a = pts[sh.rim], b = pts[sh.rim + 1], span = b[0] - a[0];
-    const cm = a[0] + span * rand(0.3, 0.7), w = Math.max(10, span * 0.3 * sev), d = 8 + 16 * sev;
+    const cm = a[0] + span * rand(0.3, 0.7), w = Math.max(18, span * 0.5 * sev), d = 14 + 28 * sev;
     pts.splice(sh.rim + 1, 0, [cm - w / 2, a[1], 1], [cm + rand(-3, 3), a[1] + d, 1], [cm + w / 2, a[1], 1]);
     it.cracks = [[[cm, a[1] + d], [cm + rand(-6, 6), a[1] + d + 10 * sev], [cm + rand(-8, 8), a[1] + d + 18 * sev]]];
-    it.crackW = 1.2;
+    it.crackW = 2;
   }
-  if (defect === 'crooked'){ it.k = (Math.random() < 0.5 ? -1 : 1) * (0.08 + 0.17 * sev); for (const p of pts) p[0] += -p[1] * it.k; }
+  if (defect === 'crooked'){ it.k = (Math.random() < 0.5 ? -1 : 1) * (0.14 + 0.18 * sev); for (const p of pts) p[0] += -p[1] * it.k; }
   let col = o.golden ? [255,205,70] : (o.tint || pick(TINTS));
   if (defect === 'cloudy'){
     const m = 0.55 + 0.4 * sev; col = col.map((v, i) => Math.round(v * (1 - m) + [214,208,196][i] * m));
     it.speck = []; const n = Math.round(25 + 45 * sev);
     for (let i = 0; i < n; i++) it.speck.push([rand(body[0], body[1]), rand(body[2], body[3]), Math.random() < 0.5 ? 'rgba(90,80,70,0.55)' : 'rgba(255,255,255,0.5)']);
   }
-  if (defect === 'crack') it.cracks = type === 'pane' ? genWeb(body, sev) : genCrack(body, sev, sev > 0.7 ? 2 : 1);
-  if (defect === 'bubbles'){ const n = Math.round(3 + 6 * sev); for (let i = 0; i < n; i++) it.bubbles.push([rand(body[0] + 4, body[1] - 4), rand(body[2] + 4, body[3] - 4), rand(2, 3.5 + 5 * sev)]); }
+  if (defect === 'crack') it.cracks = type === 'pane' ? genWeb(body, sev) : genCrack(body, sev, 3);
+  if (defect === 'bubbles'){ const n = Math.round(5 + 5 * sev); for (let i = 0; i < n; i++) it.bubbles.push([rand(body[0] + 4, body[1] - 4), rand(body[2] + 4, body[3] - 4), rand(4, 6 + 7 * sev)]); }
   if (it.golden){ it.stars = []; for (let i = 0; i < 5; i++) it.stars.push([rand(body[0], body[1]), rand(body[2], body[3])]); }
   it.pts = pts; it.col = col; it.lc = lighten(col); it.body = body;
   it.bx0 = Math.min(...pts.map(p => p[0])); it.bx1 = Math.max(...pts.map(p => p[0]));
   it.by0 = Math.min(...pts.map(p => p[1])); it.by1 = 0;
   it.hw = Math.max(Math.abs(it.bx0), Math.abs(it.bx1));
-  buildSprite(it, !!o.belt);
+  const key = !defect && !o.golden && o.belt && o.ti !== undefined ? type + o.ti : '', old = key && GOOD[key];   // perfect pieces all look alike: paint each kind once
+  if (old) Object.assign(it, old); else { buildSprite(it, !!o.belt); if (key) GOOD[key] = { spr: it.spr, hot: it.hot, ox: it.ox, oy: it.oy, sw: it.sw, shh: it.shh }; }
   return it;
 }
 
@@ -313,6 +320,19 @@ function pointInPoly(x, y, P){
 function hitTest(it, x, y){
   const lx = (x - it.x) / it.sc, ly = (y - it.y) / it.sc, m = 10; // generous margin for light gun wobble
   return lx >= it.bx0 - m && lx <= it.bx1 + m && ly >= it.by0 - m && ly <= it.by1 + m;
+}
+/* gas and coolant canisters ride along with the glass */
+const TANKS = { gas: ['BOOM!', [255,80,50], '#ff6a3c'], cool: ['COOLANT!', [70,190,255], '#7cd0ff'] };
+function makeTank(kind, b, x){
+  const K = TANKS[kind], c = mkCanvas(190, 220), g = c.getContext('2d'), z = 1.25; g.scale(z, z); g.translate(76, 150); let gr;
+  g.save(); g.shadowColor = rgba(K[1], 1); g.shadowBlur = 26; g.fillStyle = rgba(K[1], 0.9); g.beginPath(); g.roundRect(-34, -112, 68, 112, 16); g.fill(); g.restore();
+  gr = g.createLinearGradient(-34, 0, 34, 0); gr.addColorStop(0, '#242a35'); gr.addColorStop(0.25, '#8793a8'); gr.addColorStop(0.45, '#566176'); gr.addColorStop(1, '#171b23'); g.fillStyle = gr; g.beginPath(); g.roundRect(-34, -112, 68, 112, 16); g.fill();
+  gr = g.createLinearGradient(-34, 0, 34, 0); gr.addColorStop(0, rgba(K[1].map(v => v * 0.45 | 0), 1)); gr.addColorStop(0.28, rgba(lighten(K[1]), 1)); gr.addColorStop(1, rgba(K[1].map(v => v * 0.4 | 0), 1)); g.fillStyle = gr; g.fillRect(-34, -86, 68, 60);
+  g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 1.5; g.beginPath(); g.roundRect(-34, -112, 68, 112, 16); g.stroke(); g.fillStyle = '#7d8aa1'; g.fillRect(-9, -124, 18, 13); g.fillStyle = K[2]; g.fillRect(-19, -132, 38, 9);
+  g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 5; g.lineCap = 'round';
+  if (kind === 'gas'){ g.beginPath(); g.moveTo(0, -80); g.bezierCurveTo(24, -58, 18, -32, 0, -32); g.bezierCurveTo(-18, -32, -20, -52, -8, -62); g.bezierCurveTo(-6, -56, -2, -56, 0, -80); g.fill(); }
+  else for (let i = 0; i < 3; i++){ g.save(); g.translate(0, -56); g.rotate(i * Math.PI / 3); g.beginPath(); g.moveTo(0, -22); g.lineTo(0, 22); g.moveTo(-6, -17); g.lineTo(0, -11); g.lineTo(6, -17); g.moveTo(-6, 17); g.lineTo(0, 11); g.lineTo(6, 17); g.lineWidth = 4; g.stroke(); g.restore(); }
+  return { tank: kind, spr: c, sw: 152, shh: 176, ox: 76, oy: 150, sc: 1.15, belt: b, x, y: b.y, bx0: -38, bx1: 38, by0: -132, by1: 0, t: 0, heat: 0, alive: true, hot: null, bad: false };
 }
 
 /* ---------------- SHATTER + PARTICLES ---------------- */
@@ -332,7 +352,7 @@ function shatterItem(it, sx, sy, power = 1){
   if (!pointInPoly(ix, iy, P)){ ix = (it.body[0] + it.body[1]) / 2 * sc; iy = (it.body[2] + it.body[3]) / 2 * sc; }
   const outline = [];
   for (let i = 0; i < P.length; i++){
-    const a = P[i], b = P[(i + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / 28));
+    const a = P[i], b = P[(i + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / (phase === 'rush' ? 46 : 28)));
     for (let k = 0; k < n; k++) outline.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
   }
   const N = outline.length; let i = 0;
@@ -346,17 +366,17 @@ function shatterItem(it, sx, sy, power = 1){
     i = j;
   }
   const wx = it.x + ix, wy = it.y + iy, gc = rgba(it.lc, 1);
-  for (let k = 0; k < 26; k++){
+  for (let k = 0; k < (phase === 'rush' ? 14 : 26); k++){
     const a = rand(0, TAU), s = rand(300, 1100);
     sparks.push({ x: wx, y: wy, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 200, life: rand(0.25, 0.6) });
   }
-  for (let k = 0; k < 34; k++){                                      // twinkling glass dust
+  for (let k = 0; k < (phase === 'rush' ? 14 : 34); k++){                                      // twinkling glass dust
     const a = rand(0, TAU), s = rand(60, 520) * power, m = rand(0.6, 1.5);
     glitter.push({ x: wx + rand(-20, 20), y: wy + rand(-30, 30), vx: Math.cos(a) * s, vy: Math.sin(a) * s - 220, life: m, max: m, c: Math.random() < 0.4 ? '#ffffff' : gc, ph: rand(0, 6), floor: fb.y - 2 });
   }
   for (let k = 0; k < 3; k++) puffs.push({ x: wx + rand(-25, 25), y: wy + rand(-40, 40), vx: rand(-50, 50), vy: rand(-70, -10), r: rand(30, 50), gr: rand(70, 110), life: 0.55, max: 0.55, a: 0.2, spr: SOFT_W });
   impacts.push({ x: wx, y: wy, life: 0.35, big: true });
-  const cap = lite ? 300 : 600; if (shards.length > cap) shards.splice(0, shards.length - cap);
+  const cap = lite ? 260 : 460; if (shards.length > cap) shards.splice(0, shards.length - cap);
   if (glitter.length > 400) glitter.splice(0, glitter.length - 400);
 }
 function metalSparks(x, y, n){
@@ -370,10 +390,12 @@ const beltB = { y: 480, dir: -1, speed: 0, target: 0, offset: 0, dist: 0, gap: 3
 const vents = [{ x: 640, next: 2, on: 0 }, { x: 1280, next: 4.5, on: 0 }];
 const motes = []; for (let i = 0; i < 44; i++) motes.push({ x: rand(0, W), y: rand(90, 1000), vx: rand(-12, 12), vy: rand(-8, 4), ph: rand(0, 6) });
 let state = 'title', items = [], texts = [], impacts = [], targets = [], display = [];
-let score = 0, combo = 0, best = 0, strikes = 0, shift = 1, shiftT = 0, banner = null;
-let shake = 0, flash = 0, flashCol = '255,40,40', startDelay = -1, overT = 0, time = 0, recoil = 0;
+const players = [0, 1].map(i => ({ i, x: 0, y: 0, seen: false, joined: false, score: 0, combo: 0, recoil: 0 })), PCOL = ['#ff6a5c', '#52c8ff'];
+const live = () => players.filter(p => p.joined), total = () => players[0].score + players[1].score;
+let order = null, phase = 'run', rushT = 0, coolT = 0, rushN = 0;
+let best = 0, strikes = 0, shift = 1, shiftT = 0, banner = null;
+let shake = 0, flash = 0, flashCol = '255,40,40', startDelay = -1, overT = 0, time = 0;
 let stats = {};
-let mx = W / 2, my = H / 2;
 try { best = +localStorage.getItem('glassfactory_best') || 0; } catch(e){}
 
 function cfg(n){
@@ -382,15 +404,26 @@ function cfg(n){
     types: ['bottle','jar','pane'].concat(n >= 2 ? ['wine'] : [], n >= 3 ? ['vase'] : []),
     defects: ['crack','chip','cloudy'].concat(n >= 2 ? ['bubbles'] : [], n >= 3 ? ['crooked'] : []),
     sevMin: Math.max(TUNE.minSeverity, 1 - TUNE.subtlePerShift * (n - 1)),
-    bad: Math.min(0.5, 0.42 + 0.02 * (n - 1)),
+    bad: n < 2 ? 0.36 : Math.min(0.5, 0.4 + 0.02 * (n - 1)),
     gold: n >= 2 ? 0.035 : 0,
-    gapK: Math.max(0.72, 1 - 0.05 * (n - 1))
+    gapK: Math.max(0.88, 1 - 0.03 * (n - 1))
   };
 }
-const SHIFT_MSG = {
-  2: 'LINE 2 IS ONLINE!  ·  WINE GLASSES  ·  WATCH FOR BUBBLES  ·  GOLD PROTOTYPES MUST SHIP',
-  3: 'VASES ADDED  ·  CROOKED GLASS  ·  DEFECTS ARE GETTING SUBTLE'
-};
+/* ---------------- WORK ORDERS ---------------- */
+// Broken glass is always rejected. From shift 2 the order rejects something else as well.
+function makeOrder(n){
+  if (n < 2) return { txt: 'REJECT BROKEN GLASS', test: () => false, tag: () => '' };
+  const T = cfg(n).types, c = Math.random() * 4 | 0, c2 = (c + 1 + (Math.random() * 3 | 0)) % 4, t = pick(T), kind = n === 2 ? 0 : n === 3 ? 1 : n === 4 ? 2 : pick([0, 1, 2, 3, 4]), hex = i => rgba(lighten(TINTS[i]), 1);
+  if (kind === 0) return { txt: 'NO ' + TINT_NAME[c] + ' GLASS', col: hex(c), show: [pick(T), c], test: it => it.ti === c, tag: () => TINT_NAME[c] };
+  if (kind === 1) return { txt: 'NO ' + TYPE_PL[t], show: [t, 0], test: it => it.type === t, tag: () => TYPE_NAME[t] };
+  if (kind === 2) return { txt: 'SHIP ONLY ' + TYPE_PL[t], ok: true, show: [t, 0], test: it => it.type !== t, tag: it => TYPE_NAME[it.type] };
+  if (kind === 3) return { txt: 'NO ' + TINT_NAME[c] + ', NO ' + TINT_NAME[c2], col: hex(c), show: [pick(T), c], test: it => it.ti === c || it.ti === c2, tag: it => TINT_NAME[it.ti] };
+  return { txt: 'SHIP ONLY ' + TINT_NAME[c] + ' GLASS', ok: true, col: hex(c), show: [pick(T), c], test: it => it.ti !== c, tag: it => TINT_NAME[it.ti] };
+}
+function setOrder(n){
+  let o; for (let i = 0; i < 9; i++){ o = makeOrder(n); if (!order || o.txt !== order.txt) break; }
+  order = o; order.item = order.show ? makeItem(order.show[0], { x: 0, y: 0, tint: TINTS[order.show[1]], ti: order.show[1], scale: 1 }) : makeItem('bottle', { x: 0, y: 0, defect: 'crack', sev: 1, tint: TINTS[0], ti: 0, scale: 1 });
+}
 
 function addText(x, y, txt_, col, size = 34){ texts.push({ x, y, txt: txt_, col, size, life: 1.2, age: 0 }); }
 
@@ -412,27 +445,29 @@ function makeSample(i){
   it.sampleIdx = i; return it;
 }
 function setupTitle(){
-  state = 'title'; items = []; beltB.active = false;
+  state = 'title'; items = []; beltB.active = false; for (const p of players) p.joined = false;
   display = SAMPLES.map((s, i) => makeSample(i));
   targets = [makeClockIn()];
 }
 
 function startGame(){
-  state = 'play'; items = []; display = []; targets = []; texts = [];
-  score = 0; combo = 0; strikes = 0; shift = 1; shiftT = 0;
+  state = 'play'; items = []; display = []; targets = []; texts = []; if (!live().length) players[0].joined = true;
+  for (const p of players){ p.score = 0; p.combo = 0; } strikes = 0; shift = 1; shiftT = 0; phase = 'run'; coolT = 0; order = null; setOrder(1);
   stats = { caught: 0, broken: 0, shippedBad: 0, shipped: 0, shots: 0, hits: 0, gold: 0 };
-  beltA.dist = 0; beltA.gap = 120; beltB.active = false; beltB.dist = 0; beltB.gap = 300;
+  beltA.dist = 0; beltA.gap = 100; beltB.active = true; beltB.dist = 0; beltB.gap = 260;
   banner = { txt: 'SHIFT 1', sub: 'Shoot cracked, chipped and cloudy glass. Let the good stuff ship.', t: 3, max: 3 };
   sfx.bell();
 }
 
 function onShift(){
-  sfx.bell();
-  let sub = SHIFT_MSG[shift] || 'BELT SPEED UP!';
-  if (strikes > 0 && (shift - 1) % TUNE.strikeBackEvery === 0){ strikes--; sub += '  ·  +1 STRIKE CLEARED'; }
+  sfx.bell(); shift++; shiftT = 0; phase = 'run'; setOrder(shift); beltA.dist = beltB.dist = 0; beltA.gap = 100; beltB.gap = 260;
+  let sub = 'Work order:  ' + order.txt + '  ·  broken glass is still a reject';
+  if (strikes > 0 && (shift - 1) % TUNE.strikeBackEvery === 0){ strikes--; sub += '  ·  1 strike cleared'; }
   banner = { txt: 'SHIFT ' + shift, sub, t: 3, max: 3 };
-  if (shift >= TUNE.line2Shift && !beltB.active){ beltB.active = true; beltB.dist = 0; beltB.gap = 150; }
 }
+function startRush(){ phase = 'rush'; rushT = TUNE.rushLen; rushN = 0; coolT = 0; banner = { txt: 'CLEARANCE!', sub: 'Smash everything. Nothing counts against you.', t: 2, max: 2 }; sfx.bell(); sfx.gold(); beltA.dist = beltB.dist = 0; beltA.gap = beltB.gap = 60; }
+function endRush(){ let k = 0; for (const it of items) if (it.alive){ it.alive = false; if (!it.tank && k++ < 9) shatterItem(it, it.x, it.y - 80, 0.9); } items = []; shake = 16; sfx.shatter(true); addText(W / 2, 560, rushN + ' SMASHED!' + (strikes ? '  1 STRIKE CLEARED' : ''), '#ffd84a', 64); if (strikes) strikes--; phase = 'rest'; restT = 1.4; }
+let restT = 0;
 
 function addStrike(){
   strikes++; flash = 0.5; flashCol = '255,40,40'; shake = Math.max(shake, 14);
@@ -441,26 +476,45 @@ function addStrike(){
 
 function gameOver(){
   state = 'over'; overT = 0;
-  for (const it of items) if (it.alive) shatterItem(it, it.x, it.y - 80, 0.8);
+  { let k = 0; for (const it of items) if (it.alive && !it.tank && k++ < 9) shatterItem(it, it.x, it.y - 80, 0.8); }
   items = [];
   sfx.shatter(true); sfx.over();
   shake = 24;
-  if (score > best){ best = score; stats.newBest = true; try { localStorage.setItem('glassfactory_best', best); } catch(e){} }
+  if (total() > best){ best = total(); stats.newBest = true; try { localStorage.setItem('glassfactory_best', best); } catch(e){} }
   targets = [];
 }
 
 function spawn(b, c){
-  const type = pick(c.types), golden = Math.random() < c.gold;
-  const defect = !golden && Math.random() < c.bad ? pick(c.defects) : null;
-  items.push(makeItem(type, { x: b.dir > 0 ? -130 : W + 130, y: b.y, belt: b, defect, sev: rand(c.sevMin, 1), golden }));
+  const x = b.dir > 0 ? -130 : W + 130;
+  if (phase === 'rush'){ const ti = Math.random() * 4 | 0; items.push(makeItem(pick(c.types), { x, y: b.y, belt: b, tint: TINTS[ti], ti })); return; }
+  if (shift >= 2 && Math.random() < 0.05 && !items.some(i => i.tank)){ items.push(makeTank(Math.random() < 0.6 ? 'gas' : 'cool', b, x)); return; }
+  const golden = !order.ok && !/AMBER/.test(order.txt) && Math.random() < c.gold, bad = !golden && Math.random() < c.bad, byOrder = bad && shift >= 2 && Math.random() < 0.6; let type, ti, k = 0;
+  do { type = pick(c.types); ti = Math.random() * 4 | 0; } while (order.test({ type, ti }) !== byOrder && ++k < 60);
+  const it = makeItem(type, { x, y: b.y, belt: b, defect: bad && !byOrder ? pick(c.defects) : null, sev: rand(c.sevMin, 1), golden, tint: TINTS[ti], ti });
+  it.bad = bad; it.why = it.defect ? DEFECT_NAME[it.defect] : bad ? order.tag(it) : ''; items.push(it);
 }
 
 function passed(it){
-  const tx = clamp(it.x, 260, W - 260), ty = it.y - 230, b = it.belt;
+  if (it.tank || phase === 'rush') return;
+  const tx = clamp(it.x, 260, W - 260), ty = it.y - 230, b = it.belt, L = live();
   b.flashT = 0.6;
-  if (it.defect){ b.flashCol = [255,60,60]; stats.shippedBad++; combo = 0; addText(tx, ty, 'DEFECT SHIPPED!', '#ff5050', 40); sfx.shippedBad(); addStrike(); }
-  else if (it.golden){ b.flashCol = [255,215,80]; stats.gold++; score += 500; addText(tx, ty, 'PROTOTYPE SHIPPED +500', '#ffd84a', 38); sfx.gold(); }
-  else { b.flashCol = [90,255,150]; stats.shipped++; score += 10; sfx.clink(); }
+  if (it.bad){ b.flashCol = [255,60,60]; stats.shippedBad++; for (const p of L) p.combo = 0; addText(tx, ty, 'REJECT SHIPPED!', '#ff5050', 44); addText(tx, ty + 42, it.why, '#ffd0c8', 28); sfx.shippedBad(); addStrike(); }
+  else if (it.golden){ b.flashCol = [255,215,80]; stats.gold++; for (const p of L) p.score += 500; addText(tx, ty, 'PROTOTYPE SHIPPED +500', '#ffd84a', 38); sfx.gold(); }
+  else { b.flashCol = [90,255,150]; stats.shipped++; for (const p of L) p.score += 10; sfx.clink(); }
+}
+function blow(it, p){
+  const K = TANKS[it.tank]; it.alive = false; addText(it.x, it.y - 230, K[0], K[2], 60); stats.hits++; const cy = it.y - 70; impacts.push({ x: it.x, y: cy, life: 0.35, big: true }); metalSparks(it.x, cy, 40);
+  if (it.tank === 'cool'){ coolT = 6; flash = 0.35; flashCol = '90,190,255'; sfx.gold(); for (let k = 0; k < 16; k++) puffs.push({ x: it.x + rand(-60, 60), y: cy + rand(-60, 60), vx: rand(-320, 320), vy: rand(-120, 40), r: rand(40, 70), gr: rand(90, 160), life: 1.2, max: 1.2, a: 0.22, spr: SOFT_W }); return; }
+  shake = 24; flash = 0.4; flashCol = '255,150,60'; sfx.shatter(true); for (let k = 0; k < 10; k++) puffs.push({ x: it.x + rand(-70, 70), y: cy + rand(-60, 60), vx: rand(-260, 260), vy: rand(-200, 20), r: rand(50, 90), gr: rand(120, 200), life: 0.6, max: 0.6, a: 0.5, spr: SOFT_O });
+  for (const q of items) if (q.alive && q.bad && Math.hypot(q.x - it.x, q.y - it.y) < 620) smash(q, q.x + (it.x - q.x) * 0.1, q.y - 80, p);
+}
+function smash(it, x, y, p){
+  it.alive = false; shatterItem(it, x, y); stats.hits++; stats.caught++;
+  const oldMult = mult(p); p.combo++; const m = mult(p), pts = 100 * m; p.score += pts; if (phase === 'rush') rushN++;
+  addText(it.x, it.y - 230, '+' + pts, live().length > 1 ? PCOL[p.i] : '#6dff9a', 42);
+  if (it.why) addText(it.x, it.y - 190, it.why + '!', '#cfe6ff', 26);
+  if (m > oldMult){ addText(p.i ? W * 0.7 : live().length > 1 ? W * 0.3 : W / 2, 330, 'COMBO x' + m + '!', '#ffd84a', 60); sfx.combo(); }
+  sfx.shatter(); shake = Math.max(shake, 5);
 }
 
 function inHood(x, y){
@@ -470,17 +524,18 @@ function inHood(x, y){
   return false;
 }
 
-function fire(x, y){
+function trigger(i){
+  const p = players[i], [x, y] = toCanvas({ clientX: p.x, clientY: p.y });
   initAudio();
-  if (state === 'paused') return;
-  sfx.shot(); impacts.push({ x, y, life: 0.2 }); recoil = 1;
+  if (state === 'paused'){ state = 'play'; return; }
+  sfx.shot(); impacts.push({ x, y, life: 0.2 }); p.recoil = 1;
 
+  if (!p.joined && (state === 'play' || state === 'title')){ p.joined = true; p.score = 0; p.combo = 0; if (state === 'play') addText(W / 2, 600, 'PLAYER ' + (i + 1) + ' CLOCKS IN!', PCOL[i], 56); }
   if (state === 'title' || state === 'over'){
     if (startDelay >= 0) return;
     for (const t of targets){
       if (t.alive && hitTest(t, x, y)){
         t.alive = false; shatterItem(t, x, y, 1.2); sfx.shatter(true); startDelay = 0.8;
-        if (!document.fullscreenElement){ try { document.documentElement.requestFullscreen().catch(() => {}); } catch(e){} }
         return;
       }
     }
@@ -492,42 +547,41 @@ function fire(x, y){
   }
   if (state !== 'play') return;
 
-  stats.shots++;
-  if (inHood(x, y)){ combo = 0; metalSparks(x, y, 14); sfx.tink(); return; }
+  stats.shots++; const rush = phase === 'rush';
+  if (inHood(x, y)){ if (!rush) p.combo = 0; metalSparks(x, y, 14); sfx.tink(); return; }
   let hit = null, bd = 1e9;
   for (const it of items){
     if (!it.alive || !hitTest(it, x, y)) continue;
-    const d = Math.abs(x - it.x); if (d < bd){ bd = d; hit = it; }
+    const d = Math.abs(x - it.x) - (it.bad || it.tank ? 45 : 0); if (d < bd){ bd = d; hit = it; }   // a close call goes the player's way
   }
-  if (!hit){ combo = 0; metalSparks(x, y, 8); decals.push({ x, y, life: 3 }); return; }
-  hit.alive = false; shatterItem(hit, x, y);
-  if (hit.defect){
-    stats.hits++; stats.caught++;
-    const oldMult = mult(); combo++; const m = mult();
-    const pts = 100 * m; score += pts;
-    addText(hit.x, hit.y - 230, '+' + pts, '#6dff9a', 42);
-    addText(hit.x, hit.y - 190, DEFECT_NAME[hit.defect] + '!', '#cfe6ff', 24);
-    if (m > oldMult){ addText(W / 2, 330, 'COMBO x' + m + '!', '#ffd84a', 60); sfx.combo(); }
-    sfx.shatter(); shake = Math.max(shake, 4);
-  } else if (hit.golden){
-    combo = 0; score = Math.max(0, score - 500);
+  if (!hit){ if (!rush) p.combo = 0; metalSparks(x, y, 8); decals.push({ x, y, life: 3 }); return; }
+  if (hit.tank) return blow(hit, p);
+  if (hit.bad || rush) return smash(hit, x, y, p);
+  hit.alive = false; shatterItem(hit, x, y); p.combo = 0;
+  if (hit.golden){
+    p.score = Math.max(0, p.score - 500);
     addText(hit.x, hit.y - 230, 'PROTOTYPE! -500', '#ffb040', 40);
     sfx.shatter(); sfx.wrong(); shake = 10; flash = 0.35; flashCol = '255,180,40';
   } else {
-    stats.broken++; combo = 0; score = Math.max(0, score - 250);
-    addText(hit.x, hit.y - 230, 'GOOD GLASS! -250', '#ff5050', 40);
+    stats.broken++; p.score = Math.max(0, p.score - 250);
+    addText(hit.x, hit.y - 230, 'GOOD GLASS! -250', '#ff5050', 44);
     sfx.shatter(); sfx.wrong(); addStrike();
   }
 }
-function mult(){ return Math.min(8, 1 + Math.floor(combo / 4)); }
+function mult(p){ return Math.min(8, 1 + Math.floor(p.combo / 4)); }
+const audioInit = initAudio, reload = () => {};
 
 /* ---------------- INPUT ---------------- */
 function toCanvas(e){ const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; }
-addEventListener('pointermove', e => { [mx, my] = toCanvas(e); });
-addEventListener('pointerdown', e => { if (e.button !== 0) return; [mx, my] = toCanvas(e); fire(mx, my); e.preventDefault(); });
+const keys = {}, mouse = e => { const p = players[0]; p.x = e.clientX; p.y = e.clientY; p.seen = true; };
+players[0].x = innerWidth * 0.4; players[1].x = innerWidth * 0.6; players[0].y = players[1].y = innerHeight * 0.5;
+addEventListener('pointermove', mouse);
+addEventListener('pointerdown', e => { if (e.button !== 0) return; mouse(e); trigger(0); e.preventDefault(); });
 addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keyup', e => { keys[e.key] = false; });
 addEventListener('keydown', e => {
-  const k = e.key.toLowerCase();
+  const k = e.key.toLowerCase(); keys[e.key] = true;
+  if (/^arrow/.test(k) || k === ' '){ players[1].seen = true; e.preventDefault(); if (k === ' ' && !e.repeat) trigger(1); }
   if (k === 'f'){ if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); }
   if (k === 'g'){ lite = !lite; liteLocked = true; addText(W / 2, 400, lite ? 'EFFECTS: LITE' : 'EFFECTS: FULL', '#cfe6ff', 40); }
   if (k === 'm'){ muted = !muted; if (master) master.gain.value = muted ? 0 : 0.7; }
@@ -547,14 +601,17 @@ function update(dt){
     b.flashT = Math.max(0, b.flashT - dt);
   }
   if (state === 'play'){
-    shiftT += dt;
-    if (shiftT >= SHIFT_LEN){ shift++; shiftT = 0; onShift(); }
-    const c = cfg(shift), sp = Math.min(TUNE.maxSpeed, c.speed * (1 + TUNE.speedPerShift * shiftT / SHIFT_LEN));
-    beltA.target = sp; beltB.target = beltB.active ? sp * 0.85 : 0;
+    const c = cfg(shift), going = phase === 'run' || phase === 'rush'; coolT = Math.max(0, coolT - dt);
+    if (phase === 'run'){ shiftT += dt * (coolT > 0 ? 0.5 : 1); if (shiftT >= SHIFT_LEN){ shiftT = SHIFT_LEN; phase = 'drain'; } }
+    else if (phase === 'drain'){ if (!items.some(i => i.alive && i.bad)) for (const b of [beltA, beltB]) b.speed = Math.min(1150, b.speed + 900 * dt); if (!items.length){ if (shift % TUNE.rushEvery === 0) startRush(); else { phase = 'rest'; restT = 0.6; } } }
+    else if (phase === 'rush'){ rushT -= dt; if (rushT <= 0) endRush(); }
+    else if ((restT -= dt) <= 0) onShift();
+    const sp = phase === 'rush' ? 430 + shift * 10 : Math.min(TUNE.maxSpeed, c.speed * (1 + TUNE.speedPerShift * shiftT / SHIFT_LEN)) * (coolT > 0 ? 0.45 : 1);
+    if (phase !== 'drain' || items.some(i => i.alive && i.bad)){ beltA.target = sp; beltB.target = sp * 0.88; }
     for (const b of [beltA, beltB]){
       if (!b.active) continue;
       b.dist += b.speed * dt;
-      if (b.dist >= b.gap){ b.dist = 0; b.gap = rand(250, 440) * c.gapK * (b === beltB ? 1.3 : 1); spawn(b, c); }
+      if (going && b.dist >= b.gap){ b.dist = 0; b.gap = phase === 'rush' ? 205 : rand(TUNE.gapMin, TUNE.gapMax) * c.gapK; spawn(b, c); }
       if (b.speed > 20 && Math.random() < dt * 16){                  // embers drifting out of the furnace
         const ex = b.dir > 0 ? 122 : W - 122;
         embers.push({ x: ex, y: rand(b.y - 210, b.y - 15), vx: b.dir * rand(30, 190), vy: rand(-130, -20), life: rand(0.5, 1.4) });
@@ -624,7 +681,8 @@ function update(dt){
   for (const im of impacts) im.life -= dt;
   impacts = impacts.filter(i => i.life > 0);
   if (banner){ banner.t -= dt; if (banner.t <= 0) banner = null; }
-  shake = Math.max(0, shake - dt * 60); flash = Math.max(0, flash - dt * 1.5); recoil = Math.max(0, recoil - dt * 7);
+  shake = Math.max(0, shake - dt * 60); flash = Math.max(0, flash - dt * 1.5); for (const p of players) p.recoil = Math.max(0, p.recoil - dt * 7);
+  { const p = players[1], v = 900 * dt; if (keys.ArrowLeft) p.x -= v; if (keys.ArrowRight) p.x += v; if (keys.ArrowUp) p.y -= v; if (keys.ArrowDown) p.y += v; }
 }
 
 /* ---------------- STATIC SCENERY (painted once) ---------------- */
@@ -780,19 +838,20 @@ function seg7(str, x, y, h, col){
 }
 
 function drawItem(it){
-  const s = it.sc, dx = it.x - it.ox * s, dy = it.y - it.oy * s, dw = it.spr.width * s, dh = it.spr.height * s;
+  const s = it.sc, dx = it.x - it.ox * s, dy = it.y - it.oy * s, dw = it.sw * s, dh = it.shh * s;
   ctx.drawImage(it.spr, dx, dy, dw, dh);
   if (it.hot && it.heat > 0.01){
     ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = it.heat * 0.7; ctx.drawImage(it.hot, dx, dy, dw, dh);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   }
+  if (it.tank){ ctx.globalCompositeOperation = 'lighter'; glow(it.tank === 'gas' ? SOFT_O : SOFT_W, it.x - 100, it.y - 190, 200, 220, 0.22 + 0.14 * Math.sin(it.t * 7)); ctx.globalCompositeOperation = 'source-over'; }
   if (it.golden){
     ctx.globalCompositeOperation = 'lighter';
     glow(SOFT_Y, it.x - 90, it.y - 200, 180, 220, 0.28 + 0.12 * Math.sin(it.t * 4));
     ctx.fillStyle = '#fff';
     it.stars.forEach((st, i) => {
       const r = 11 * Math.abs(Math.sin(it.t * 3 + i * 1.7));
-      ctx.save(); ctx.translate(it.x + st[0], it.y + st[1]); ctx.rotate(it.t);
+      ctx.save(); ctx.translate(it.x + st[0] * it.sc, it.y + st[1] * it.sc); ctx.rotate(it.t);
       ctx.fillRect(-r, -1.2, r * 2, 2.4); ctx.fillRect(-1.2, -r, 2.4, r * 2); ctx.restore();
     });
     ctx.globalCompositeOperation = 'source-over';
@@ -816,7 +875,6 @@ function drawBelt(b){
   ctx.strokeStyle = '#0e1014'; ctx.lineWidth = 3; ctx.beginPath();
   for (let x = 40; x < W; x += 90){ ctx.moveTo(x + cx, y + 28 + sy); ctx.lineTo(x - cx, y + 28 - sy); ctx.moveTo(x - sy, y + 28 + cx); ctx.lineTo(x + sy, y + 28 - cx); }
   ctx.stroke(); ctx.globalAlpha = 1;
-  if (!b.active && (state === 'play' || state === 'paused')) txt('LINE 2  ·  IDLE', W / 2, y - 60, 30, 'rgba(160,175,195,0.35)', 'center', false);
 }
 
 function drawHood(b, kind){
@@ -885,27 +943,38 @@ function drawHUD(){
   const g = ctx.createLinearGradient(0, 0, 0, 84); g.addColorStop(0, 'rgba(8,10,15,0.94)'); g.addColorStop(1, 'rgba(14,18,26,0.86)');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, 84);
   ctx.fillStyle = 'rgba(255,154,74,0.55)'; ctx.fillRect(0, 82, W, 2);
-  // score
-  txt('SCORE', 30, 16, 15, '#8fa3b8', 'left', false);
-  ctx.fillStyle = '#05070a'; ctx.fillRect(24, 27, 214, 50);
-    seg7(String(Math.min(999999, score)).padStart(6, ' '), 32, 32, 40, '#ffb54a');
-  // combo
-  const m = mult(), hot = m > 1;
-  txt('COMBO', 270, 16, 15, '#8fa3b8', 'left', false);
-  txt('x' + m, 270, 54, 44, hot ? '#ffd84a' : '#6f8296', 'left');
-  const fill = m >= 8 ? 4 : combo % 4;
-  for (let i = 0; i < 4; i++){ ctx.fillStyle = i < fill ? '#ffd84a' : 'rgba(255,255,255,0.12)'; ctx.fillRect(350 + i * 22, 46, 16, 16); }
-  if (combo > 0) txt(combo + ' in a row', 350, 22, 16, '#cfdbe8', 'left', false);
+  const two = players[1].joined && players[0].joined;
+  for (const p of two ? players : [live()[0] || players[0]]){
+    const R_ = two && p.i, x0 = R_ ? W - 238 : 24, xc = R_ ? W - 440 : 270;
+    txt(two ? 'PLAYER ' + (p.i + 1) : 'SCORE', x0 + 6, 16, 15, two ? PCOL[p.i] : '#8fa3b8', 'left', false);
+    ctx.fillStyle = '#05070a'; ctx.fillRect(x0, 27, 214, 50); seg7(String(Math.min(999999, p.score)).padStart(6, ' '), x0 + 8, 32, 40, '#ffb54a');
+    const m = mult(p), fill = m >= 8 ? 4 : p.combo % 4; txt('COMBO', xc, 16, 15, '#8fa3b8', 'left', false); txt('x' + m, xc, 54, 44, m > 1 ? '#ffd84a' : '#6f8296', 'left');
+    for (let i = 0; i < 4; i++){ ctx.fillStyle = i < fill ? '#ffd84a' : 'rgba(255,255,255,0.12)'; ctx.fillRect(xc + 80 + i * 22, 46, 16, 16); }
+  }
   // shift
   txt('SHIFT ' + shift, W / 2, 28, 34, '#ffffff');
   ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(W / 2 - 200, 54, 400, 14);
   const pg = ctx.createLinearGradient(W / 2 - 200, 0, W / 2 + 200, 0); pg.addColorStop(0, '#ffb54a'); pg.addColorStop(1, '#ff5a2a');
-  ctx.fillStyle = pg; ctx.fillRect(W / 2 - 200, 54, 400 * (shiftT / SHIFT_LEN), 14);
+  ctx.fillStyle = pg; ctx.fillRect(W / 2 - 200, 54, 400 * (phase === 'rush' ? Math.max(0, rushT / TUNE.rushLen) : shiftT / SHIFT_LEN), 14);
   ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1; ctx.strokeRect(W / 2 - 200.5, 53.5, 401, 15);
-  txt('BELT ' + Math.round(beltA.speed / TUNE.baseSpeed * 100) + '%', W / 2 + 220, 61, 20, '#9fb3c8', 'left', false);
   // strikes
-  txt('STRIKES', W - 450, 42, 22, strikes >= MAXSTRIKES - 1 ? '#ff7a6a' : '#8fa3b8', 'left', false);
-  for (let i = 0; i < MAXSTRIKES; i++) miniBottle(W - 300 + i * 60, 72, i < strikes);
+  if (!two) txt('STRIKES', W - 480, 42, 22, strikes >= MAXSTRIKES - 1 ? '#ff7a6a' : '#8fa3b8', 'left', false);
+  for (let i = 0; i < MAXSTRIKES; i++) miniBottle(two ? W / 2 + 228 + i * 45 : W - 340 + i * 58, 72, i < strikes);
+}
+/* the work order: a steel sign hanging in front of the windows */
+function drawSign(){
+  const rush = phase === 'rush', x = W / 2, y = 114, w = 940, h = 100, sw = Math.sin(time * 1.3) * 1.5; ctx.save(); ctx.translate(x, 100); ctx.rotate(sw * Math.PI / 1800); ctx.translate(-x, -100);
+  ctx.strokeStyle = '#59657a'; ctx.lineWidth = 5; ctx.beginPath(); for (const k of [-1, 1]){ ctx.moveTo(x + k * 400, 96); ctx.lineTo(x + k * 400, y + 4); } ctx.stroke();
+  ctx.fillStyle = '#2b3240'; ctx.fillRect(x - w / 2 - 8, y - 6, w + 16, h + 12); ctx.fillStyle = '#6d7a90'; ctx.fillRect(x - w / 2 - 8, y - 6, w + 16, 3); ctx.fillStyle = '#05080d'; ctx.fillRect(x - w / 2, y, w, h);
+  const col = rush ? '#ffd84a' : order.col || (order.ok ? '#7dffa8' : '#ff8a5c'); ctx.strokeStyle = col; ctx.globalAlpha = 0.5; ctx.lineWidth = 2; ctx.strokeRect(x - w / 2 + 5, y + 5, w - 10, h - 10); ctx.globalAlpha = 1;
+  if (rush) txt('SMASH EVERYTHING!', x, y + h / 2 + 2, Math.sin(time * 14) > 0 ? 66 : 62, col, 'center', false);
+  else {
+    const it = order.item, z = Math.min(84 / -it.by0, 1); ctx.drawImage(it.spr, x - w / 2 + 70 - it.ox * z, y + h - 8 - it.oy * z, it.sw * z, it.shh * z);
+    if (order.ok){ ctx.strokeStyle = '#5dff9a'; ctx.lineWidth = 9; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x - w / 2 + 116, y + 62); ctx.lineTo(x - w / 2 + 130, y + 78); ctx.lineTo(x - w / 2 + 156, y + 42); ctx.stroke(); }
+    else { ctx.strokeStyle = '#ff4a3a'; ctx.lineWidth = 9; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x - w / 2 + 118, y + 44); ctx.lineTo(x - w / 2 + 150, y + 76); ctx.moveTo(x - w / 2 + 150, y + 44); ctx.lineTo(x - w / 2 + 118, y + 76); ctx.stroke(); }
+    ctx.font = `bold 58px ${FONT}`; const m = ctx.measureText(order.txt).width, sz = Math.min(58, 58 * 730 / m) | 0; txt(order.txt, x + 82, shift > 1 ? y + 40 : y + h / 2, sz, col, 'center', false); if (shift > 1) txt(order.ok ? 'NO BROKEN ONES' : '+ ANYTHING BROKEN', x + 82, y + 80, 24, '#ff9a86', 'center', false);
+  }
+  ctx.restore();
 }
 
 function render(){
@@ -922,6 +991,8 @@ function render(){
   ctx.fillStyle = '#bcd4ff';
   if (!lite) for (const m of motes){ ctx.globalAlpha = 0.10 + 0.08 * Math.sin(time * 1.3 + m.ph); ctx.fillRect(m.x, m.y, 2.5, 2.5); }
   ctx.globalAlpha = 1;
+
+  if ((state === 'play' || state === 'paused') && order) drawSign();
 
   // Line 2 (upper, runs right-to-left)
   drawBelt(beltB);
@@ -979,8 +1050,8 @@ function render(){
 
   // screen-edge lighting
   if (state === 'play'){
-    const m = mult();
-    if (strikes >= MAXSTRIKES - 1) drawEdge(EDGE_RED, 0.45 + 0.3 * Math.sin(time * 6));
+    const m = Math.max(mult(players[0]), mult(players[1]), phase === 'rush' ? 7 : 0);
+    if (strikes >= MAXSTRIKES - 1 && phase !== 'rush') drawEdge(EDGE_RED, 0.45 + 0.3 * Math.sin(time * 6));
     else if (m > 1) drawEdge(EDGE_GOLD, Math.min(0.7, (m - 1) * 0.1));
   }
 
@@ -1001,8 +1072,8 @@ function render(){
     ctx.globalAlpha = fl; ctx.drawImage(TITLE_SPR, W / 2 - 800, 0); ctx.globalAlpha = 1;
     txt('Shoot the defects. Let good glass ship. The belt keeps getting faster.', W / 2, 200, 30, '#ffffff');
     if (best > 0) txt('BEST  ' + best.toLocaleString(), W / 2, 240, 28, '#ffd84a');
-    txt('5 strikes and you\'re fired  ·  breaking good glass or shipping a defect = strike  ·  every 2nd shift clears a strike', W / 2, 972, 24, '#dbe6f2', 'center');
-    txt('Shoot the samples to practice, then shoot the pane to clock in   ·   F fullscreen  ·  P pause  ·  M mute  ·  G effects', W / 2, 1010, 22, '#a9bbce', 'center');
+    txt('Every shift has a new work order. Read the sign!  ·  6 strikes and you\'re fired', W / 2, 976, 34, '#ffffff', 'center');
+    txt('Shoot the samples to practice, then shoot the pane to clock in', W / 2, 1022, 26, '#a9bbce', 'center');
   }
   if (state === 'over'){
     const og = ctx.createLinearGradient(0, 0, 0, 232); og.addColorStop(0, 'rgba(5,8,13,0.9)'); og.addColorStop(0.8, 'rgba(5,8,13,0.78)'); og.addColorStop(1, 'rgba(5,8,13,0)');
@@ -1010,27 +1081,29 @@ function render(){
     ctx.drawImage(FIRED_SPR, W / 2 - 800, 30);
     ctx.fillStyle = 'rgba(4,6,10,0.82)'; ctx.fillRect(W / 2 - 540, 548, 1080, 226);
     hazardBar(540, 8, 0.9); hazardBar(774, 8, 0.9);
-    txt('FINAL SCORE  ' + score.toLocaleString() + (stats.newBest ? '   NEW BEST!' : ''), W / 2, 590, 46, stats.newBest ? '#ffd84a' : '#ffffff');
+    txt('FINAL SCORE  ' + total().toLocaleString() + (stats.newBest ? '   NEW BEST!' : ''), W / 2, 590, 46, stats.newBest ? '#ffd84a' : '#ffffff');
     const acc = stats.shots ? Math.round(stats.hits / stats.shots * 100) : 0;
-    txt(`Made it to shift ${shift}  ·  Defects caught ${stats.caught}  ·  Good glass shipped ${stats.shipped}`, W / 2, 646, 28, '#cfeaff', 'center', false);
-    txt(`Good glass broken ${stats.broken}  ·  Defects shipped ${stats.shippedBad}  ·  Prototypes shipped ${stats.gold}  ·  Accuracy ${acc}%`, W / 2, 690, 26, '#9fb3c8', 'center', false);
+    txt(`Made it to shift ${shift}  ·  Rejects smashed ${stats.caught}  ·  Good glass shipped ${stats.shipped}`, W / 2, 646, 28, '#cfeaff', 'center', false);
+    txt(`Good glass broken ${stats.broken}  ·  Rejects shipped ${stats.shippedBad}  ·  Prototypes shipped ${stats.gold}  ·  Accuracy ${acc}%`, W / 2, 690, 26, '#9fb3c8', 'center', false);
     txt('BEST  ' + best.toLocaleString(), W / 2, 738, 30, '#ffd84a', 'center', false);
   }
   if (state === 'paused'){
     ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
-    txt('BREAK TIME', W / 2, H / 2 - 30, 100, '#ffffff'); txt('Press P to get back to work', W / 2, H / 2 + 50, 34, '#9fb3c8');
+    txt('BREAK TIME', W / 2, H / 2 - 30, 100, '#ffffff'); txt('Shoot to get back to work', W / 2, H / 2 + 50, 34, '#9fb3c8');
   }
   if (flash > 0){ ctx.fillStyle = `rgba(${flashCol},${flash * 0.5})`; ctx.fillRect(-50, -50, W + 100, H + 100); }
   ctx.restore();
 
   // crosshair (not shaken) — kicks outward on each shot
-  const k = recoil * recoil, R = 22 + k * 14, gp = 10 + k * 10;
-  ctx.save(); ctx.translate(mx, my);
-  ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.moveTo(-R - 12, 0); ctx.lineTo(-gp, 0); ctx.moveTo(R + 12, 0); ctx.lineTo(gp, 0); ctx.moveTo(0, -R - 12); ctx.lineTo(0, -gp); ctx.moveTo(0, R + 12); ctx.lineTo(0, gp); ctx.stroke();
-  ctx.lineWidth = 2.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
-  ctx.fillStyle = '#ff4040'; ctx.fillRect(-2, -2, 4, 4);
-  ctx.restore();
+  for (const p of players){
+    if (!p.seen) continue; const k = p.recoil * p.recoil, R = 24 + k * 14, gp = 10 + k * 10, [mx, my] = toCanvas({ clientX: p.x, clientY: p.y });
+    ctx.save(); ctx.translate(mx, my);
+    ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.moveTo(-R - 12, 0); ctx.lineTo(-gp, 0); ctx.moveTo(R + 12, 0); ctx.lineTo(gp, 0); ctx.moveTo(0, -R - 12); ctx.lineTo(0, -gp); ctx.moveTo(0, R + 12); ctx.lineTo(0, gp); ctx.stroke();
+    ctx.lineWidth = 3.5; ctx.strokeStyle = players[1].seen ? PCOL[p.i] : '#ffffff'; ctx.stroke();
+    ctx.fillStyle = players[1].seen ? '#ffffff' : '#ff4040'; ctx.fillRect(-2.5, -2.5, 5, 5);
+    ctx.restore();
+  }
 }
 
 let last = performance.now();
