@@ -74,7 +74,7 @@ const GAMES = [
   { title:'Neon Command',       file:'games/neon-command/index.html',       players:[1,2], genre:'MISSILE DEFENSE', blurb:'Shoot where the warheads WILL be.',                         colors:['#00ffd0','#ff3060'], demo:'neoncommand', banner:null, video:null },
   { title:'Bean Blastin’ Benny', file:'games/bean-blastin-benny/index.html', players:[1,1], genre:'BALL BUSTER', blurb:'Aim the shooter, split the bouncers, save the day.',   colors:['#6bff4a','#ff7a2e'], demo:'benny',    banner:null, video:null },
   { title:'Trick Shot',         file:'games/trick-shot/index.html',         players:[1,2], genre:'STYLE CHALLENGE', blurb:'Twenty seconds to pull off something impossible.',          colors:['#ffc93b','#ff3b8f'], demo:'trickshot',banner:null, video:null },
-  { title:'Shatter Range',      file:'games/shatter-range/index.html',      players:[1,2], genre:'SHOOTING GALLERY',blurb:'Plates, bottles, glass. Everything breaks.',                colors:['#ffd24d','#4dd2ff'], demo:'shatter',  banner:null, video:null },
+  { title:'Shatter Range',      file:'games/shatter-range/index.html',      players:[1,2], genre:'DEMOLITION',blurb:'Five rooms full of breakable stuff. Somebody wants all of it gone.',                colors:['#ffd24d','#4dd2ff'], demo:'shatter',  banner:null, video:null },
   { title:'Slow Shot',          file:'games/slow-shot/index.html',          players:[1,2], genre:'BULLET TIME',    blurb:'Five action movies. Freeze the stunt, make the shot, watch it all land.',                            colors:['#ffb52e','#ff3b5c'], demo:'slowshot', banner:null, video:null },
   { title:'SplatterStrike',     file:'games/splatterstrike/index.html',     players:[2,2], genre:'PAINT BATTLE',    blurb:'Sixty seconds. Most paint on the screen wins.',             colors:['#1e7bff','#ff8a1e'], demo:'splatter', banner:null, video:null },
   { title:'Puck Shot',          file:'games/puck-shot/index.html',          players:[1,2], genre:'AIR HOCKEY',      blurb:'No paddles. Your shots shove the puck.',                    colors:['#2a8bff','#ff8a1e'], demo:'puckshot', banner:null, video:null },
@@ -1489,7 +1489,7 @@ GAMES.forEach(g => { g.folder = (g.file.match(/games\/([^\/]+)\//) || [])[1] || 
 /* Party mode: five random rounds are drawn from this list. secs = length of the round. */
 const PARTY = [
   { folder:'neon-command',      secs:45, how:'BLOW UP WARHEADS. SHOOT AHEAD OF THEM.' },
-  { folder:'shatter-range',     secs:45, how:'BREAK EVERYTHING. SHOOT OFF SCREEN TO RELOAD.' },
+  { folder:'shatter-range',     secs:40, how:'WRECK THE ROOM. SHOOT BRACKETS AND ROPES FOR CHAINS.' },
   { folder:'galagun',           secs:50, how:'MOST ALIENS WINS.' },
   { folder:'twin-comet',        secs:50, how:'SHIELDS IN YOUR COLOR ONLY BREAK FOR YOU.' },
   { folder:'orbit-guard',       secs:50, how:'PROTECT THE PLANET. BIGGEST SCORE WINS.' },
