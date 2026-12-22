@@ -1,0 +1,11 @@
+/* Rivet level checker (node tools/check-rivet.js): tries every portal move every 0.2 s, on the game's own physics. */
+const fs=require('fs');const H=fs.readFileSync(__dirname+'/../games/rivet/index.html','utf8'),X=new Function(H.slice(H.indexOf('const GRAV'),H.indexOf('/* ------------------------------ paint, texture'))+';return{LEVELS,newSim,setPortal,step,live2}')();const{LEVELS,newSim,setPortal,step}=X,EV=0.2,N=Math.round(EV*120);
+for(const L of LEVELS){const P=L.panels.length,cl=s=>({...s,ev:[]});
+ const set=[];for(let b=0;b<P;b++)for(let o=0;o<P;o++)if(b!==o){const s=newSim(L,b,o);for(let i=0;i<120*40&&s.st==='run';i++){step(L,s);s.ev.length=0}if(s.st==='win')set.push(b+'>'+o)}
+ // fewest portal moves during the run (0-1 BFS over moves, then time)
+ let layer=[],seen=new Map(),found=null;const key=s=>[s.x/14|0,s.y/14|0,s.vx/90|0,s.vy/90|0,s.dir,s.b,s.o,s.ch*5|0,s.pw,s.gr?1:0,s.out?1:0,s.key?1:0].join();
+ for(let b=0;b<P;b++)for(let o=0;o<P;o++)if(b!==o)layer.push([newSim(L,b,o),[`start ${b}>${o}`]]);let states=0;
+ for(let m=0;m<=8&&!found;m++){const next=[];let q=layer,wins=0;while(q.length&&!found){const nq=[];for(const[s,h]of q){const k=key(s);if(seen.has(k))continue;seen.set(k,1);states++;if(s.t<40)for(const w of'bo')for(let i=0;i<P;i++){const c=cl(s);if(setPortal(L,c,w,i))next.push([c,[...h,`${s.t.toFixed(1)}s ${w==='b'?'blue':'orange'}→${i}`]])}const c=cl(s);for(let i=0;i<N;i++)step(L,c);if(c.st==='win'){found={m,h,t:c.t};break}if(c.st==='run'&&c.t<45)nq.push([c,h])}q=nq}layer=next}
+ // can one player alone do the live part?
+ const alone=w=>{const seen=new Set();let q=[];for(let b=0;b<P;b++)for(let o=0;o<P;o++)if(b!==o)q.push(newSim(L,b,o));while(q.length){const s=q.pop(),k=key(s);if(seen.has(k))continue;seen.add(k);const opts=[cl(s)];for(let i=0;i<P;i++){const c=cl(s);if(setPortal(L,c,w,i))opts.push(c)}for(const c of opts){for(let i=0;i<N;i++)step(L,c);if(c.st==='win')return true;if(c.st==='run'&&c.t<45)q.push(c)}}return false};
+ console.log(`LEVEL ${L.no} ${L.name}\n  solved with no live moves: ${set.join(' ')||'none'}\n  fewest live moves: ${found?found.m+' in '+found.t.toFixed(1)+'s: '+found.h.join(' | '):'NOT SOLVED'}\n  only Blue moving live: ${alone('b')}, only Orange: ${alone('o')}   (${states} states)`)}
