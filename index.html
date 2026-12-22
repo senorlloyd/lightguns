@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script src="arcade-core.js"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Trigger Happy Arcade</title>
 <style>
@@ -63,7 +64,7 @@ const CONFIG = {
    video:  optional gameplay clip (e.g. 'video/galagun.mp4') used instead of the demo. */
 const GAMES = [
   // file: path from this launcher to the game.  hidden:true keeps a game off the menu until you add its files.
-  { title:'GalaGun',            file:'games/galagun/index.html',            players:[1,1], genre:'SPACE SHOOTER',   blurb:'Hold the line against the swarm. One shot per pull.',      colors:['#ff3b6b','#3bd5ff'], demo:'galagun',  banner:null, video:null },
+  { title:'GalaGun',            file:'games/galagun/index.html',            players:[1,2], genre:'SPACE SHOOTER',   blurb:'Hold the line against the swarm. One shot per pull.',      colors:['#ff3b6b','#3bd5ff'], demo:'galagun',  banner:null, video:null },
   { title:'Hold the Gate',      file:'games/hold-the-gate/index.html',      players:[1,1], genre:'CASTLE DEFENSE',  blurb:'Crossbow up. Nobody gets through that gate.',               colors:['#ffd27a','#ff6a3b'], demo:'holdthegate', banner:null, video:null },
   { title:'Twin Comet',         file:'games/twin-comet/index.html',         players:[1,2], genre:'RAIL SHOOTER',    blurb:'Two pilots, one galaxy of glowing chaos.',                  colors:['#00f0ff','#ff3df5'], demo:'twincomet',banner:null, video:null },
   { title:'Pixel Frenzy',       file:'games/pixel-frenzy/index.html',       players:[1,2], genre:'INVADER BLASTER', blurb:'The Great Pizza Rescue. Fill the FRENZY meter.',            colors:['#ff1f6b','#e6ff00'], demo:'pixelfrenzy', banner:null, video:null },
@@ -74,7 +75,7 @@ const GAMES = [
   { title:'Bean Blastin’ Benny', file:'games/bean-blastin-benny/index.html', players:[1,1], genre:'BALL BUSTER', blurb:'Aim the shooter, split the bouncers, save the day.',   colors:['#6bff4a','#ff7a2e'], demo:'benny',    banner:null, video:null },
   { title:'Trick Shot',         file:'games/trick-shot/index.html',         players:[1,2], genre:'STYLE CHALLENGE', blurb:'Twenty seconds to pull off something impossible.',          colors:['#ffc93b','#ff3b8f'], demo:'trickshot',banner:null, video:null },
   { title:'Shatter Range',      file:'games/shatter-range/index.html',      players:[1,2], genre:'SHOOTING GALLERY',blurb:'Plates, bottles, glass. Everything breaks.',                colors:['#ffd24d','#4dd2ff'], demo:'shatter',  banner:null, video:null },
-  { title:'Slow Shot',          file:'games/slow-shot/index.html',          players:[1,1], genre:'TIME SHOOTER',    blurb:'Time moves only when you move.',                            colors:['#ff2b2b','#e8e8e8'], demo:'slowshot', banner:null, video:null },
+  { title:'Slow Shot',          file:'games/slow-shot/index.html',          players:[1,2], genre:'TIME SHOOTER',    blurb:'Time moves only when you move.',                            colors:['#ff2b2b','#e8e8e8'], demo:'slowshot', banner:null, video:null },
   { title:'SplatterStrike',     file:'games/splatterstrike/index.html',     players:[2,2], genre:'PAINT BATTLE',    blurb:'Sixty seconds. Most paint on the screen wins.',             colors:['#1e7bff','#ff8a1e'], demo:'splatter', banner:null, video:null },
   { title:'Puck Shot',          file:'games/puck-shot/index.html',          players:[1,2], genre:'AIR HOCKEY',      blurb:'No paddles. Your shots shove the puck.',                    colors:['#2a8bff','#ff8a1e'], demo:'puckshot', banner:null, video:null },
   { title:'Bubble Battle',      file:'games/bubble-battle/index.html',      players:[2,2], genre:'PUZZLE VERSUS',   blurb:'Pop three or more and bury your rival in rows.',            colors:['#b45cff','#3bf0ff'], demo:'bubble',   banner:null, video:null },
@@ -1484,11 +1485,35 @@ const demoCanvas = document.createElement('canvas'); demoCanvas.width = VW; demo
   for (let i = GAMES.length - 1; i >= 0; i--) if (GAMES[i].hidden) GAMES.splice(i, 1);
 })();
 const N = GAMES.length;
+GAMES.forEach(g => { g.folder = (g.file.match(/games\/([^\/]+)\//) || [])[1] || ''; });
+/* Party mode: five random rounds are drawn from this list. secs = length of the round. */
+const PARTY = [
+  { folder:'neon-command',      secs:45, how:'BLOW UP WARHEADS. SHOOT AHEAD OF THEM.' },
+  { folder:'shatter-range',     secs:45, how:'BREAK EVERYTHING. SHOOT OFF SCREEN TO RELOAD.' },
+  { folder:'galagun',           secs:50, how:'MOST ALIENS WINS.' },
+  { folder:'twin-comet',        secs:50, how:'SHIELDS IN YOUR COLOR ONLY BREAK FOR YOU.' },
+  { folder:'orbit-guard',       secs:50, how:'PROTECT THE PLANET. BIGGEST SCORE WINS.' },
+  { folder:'pixel-frenzy',      secs:45, how:'CLEAR THE INVADERS. FILL THE FRENZY METER.' },
+  { folder:'pop-shot',          secs:45, how:'HIT THE BANDITS. LEAVE THE TOWNSFOLK ALONE.' },
+  { folder:'splatterstrike',    secs:40, how:'COVER THE MOST WALL WITH YOUR PAINT.' },
+  { folder:'puck-shot',         secs:60, how:'SHOOT THE PUCK INTO THE OTHER GOAL.' },
+  { folder:'bubble-battle',     secs:60, how:'MATCH THREE OR MORE. BIGGEST SCORE WINS.' },
+  { folder:'rough-ride',        secs:50, how:'SHOOT THE ROBOTS CHASING THE JEEP.' },
+  { folder:'great-train-heist', secs:50, how:"BANDITS ONLY. DON'T HIT THE PASSENGERS." }
+];
+const PARTY_ROUNDS = 5;
+const topScore = g => (ARCADE.scores.table(g.folder) || [])[0] || null;
+/* Preview clips load only when they are about to be shown (23 at once would swamp the Pi). */
+function loadVid(g) {
+  if (!g.video || g.vid || g.vidBad) return;
+  const v = document.createElement('video'); v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto'; g.vid = v; g.vidReady = false;
+  v.addEventListener('canplay', () => { if (g.vid === v) g.vidReady = true; }); v.addEventListener('error', () => { if (g.vid === v) { g.vid = null; g.vidReady = false; g.vidBad = true; } }); v.src = g.video;
+}
+function dropVid(g) { const v = g.vid; if (!v) return; g.vid = null; g.vidReady = false; v.pause(); v.removeAttribute('src'); v.load(); }
 GAMES.forEach((g, i) => {
   g.rgb = g.colors.map(hex2rgb); g.card = document.createElement('canvas'); g.card.width = 960; g.card.height = 540;
   g.img = null; g.vid = null; g.vidReady = false;
   if (g.banner) { const im = new Image(); im.onload = () => { g.img = im; renderCard(g); }; im.src = g.banner; }
-  if (g.video) { const v = document.createElement('video'); v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto'; v.src = g.video; v.addEventListener('canplay', () => { g.vidReady = true; }); v.addEventListener('error', () => { g.vid = null; }); g.vid = v; }
   renderCard(g);
 });
 function playersLabel(g) { return g.players[0] === g.players[1] ? g.players[0] + (g.players[0] > 1 ? ' PLAYERS' : ' PLAYER') : g.players[0] + '-' + g.players[1] + ' PLAYERS'; }
@@ -1593,7 +1618,7 @@ function startBtn(p) {
   activity();
   if (state === 'boot') { if (boot.t > 0.6) endBoot(); }
   if (state === 'attract') exitAttract();
-  if (state !== 'select') return;
+  if (state !== 'select' || panel) return;
   toggleJoin(p, true);
 }
 function toggleJoin(p, viaStart) {
@@ -1608,9 +1633,70 @@ function navInput(d) {
   if (state === 'boot') { if (boot.t > 0.6) endBoot(); return; }
   if (state === 'select') nav(d);
 }
-function nav(d) { selTarget += d; sfx.move(); onSel(); }
+function nav(d) { if (panel) { if (panel === 'scores') { panelIdx = mod(panelIdx + d, N); sfx.move(); } return; } selTarget += d; sfx.move(); onSel(); }
 function onSel() { const g = GAMES[mod(selTarget, N)]; preview = newDemo(g.demo, g); previewStatic = 0.35; sfx.stat(); playPreviewVideo(); }
-function playPreviewVideo() { GAMES.forEach((g, i) => { if (g.vid) { if (i === mod(selTarget, N) || (state === 'attract' && i === attract.idx)) { try { g.vid.currentTime = 0; g.vid.play().catch(() => { }); } catch (e) { } } else g.vid.pause(); } }); }
+function playPreviewVideo() {
+  const cur = state === 'attract' ? attract.idx : mod(selTarget, N), next = state === 'attract' ? mod(cur + 1, N) : -1;
+  GAMES.forEach((g, i) => { if (i !== cur && i !== next) dropVid(g); });
+  const g = GAMES[cur]; loadVid(g); if (next >= 0) loadVid(GAMES[next]);
+  if (g.vid) { try { g.vid.currentTime = 0; g.vid.play().catch(() => { }); } catch (e) { } }
+}
+
+/* ============================ PANELS: party, high scores, settings ============================ */
+let panel = null, panelIdx = 0, clearArm = 0, notice = '', noticeT = 0;
+const TOPBTN = [['PARTY MODE', '#ffe14d', () => startParty()], ['HIGH SCORES', '#7CFF9B', () => openPanel('scores')], ['SETTINGS', '#2ec5ff', () => openPanel('settings')]];
+function openPanel(p) { panel = p; clearArm = 0; panelIdx = mod(selTarget, N); if (p === 'scores' && !topScore(GAMES[panelIdx])) { const k = GAMES.findIndex(topScore); if (k >= 0) panelIdx = k; } sfx.select(); }
+function closePanel() { panel = null; sfx.leave(); }
+function gunCount() { const LG = window.LightGuns; if (!LG) return 0; const cfg = LG.config && LG.config.guns ? LG.config.guns.filter(Boolean).length : 0; return Math.max(cfg, LG.state.filter(s => s.connected).length); }
+function startParty() {
+  if (gunCount() < 2) { notice = 'PARTY MODE NEEDS TWO GUNS. SET THEM UP IN SETTINGS.'; noticeT = 4; sfx.error(); return; }
+  const pool = PARTY.map(r => ({ ...r, g: GAMES.find(g => g.folder === r.folder) })).filter(r => r.g);
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  const rounds = pool.slice(0, PARTY_ROUNDS).map(r => ({ folder: r.folder, title: r.g.title, how: r.how, secs: r.secs }));
+  if (!rounds.length) return;
+  localStorage.setItem(ARCADE.KEYS.party, JSON.stringify({ i: 0, rounds, totals: [0, 0], results: [] }));
+  const g = GAMES.find(x => x.folder === rounds[0].folder); selTarget += GAMES.indexOf(g) - mod(selTarget, N); selPos = selTarget; onSel();
+  players[0].joined = players[1].joined = true;
+  launch = { t: 0, g, n: 2, url: g.file + '?players=2&party=1' + (ARCADE.light ? '&low=1' : ''), party: true }; state = 'launch'; sfx.select(); music.level = 0; store('ofa_booted', '1');
+}
+function pbtn(label, x, y, w, h, col, fn, size = 30) {
+  const hot = aims().some(a => a.x >= x && a.x <= x + w && a.y >= y && a.y <= y + h), c3 = hex2rgb(col);
+  ctx.fillStyle = hot ? rgba(c3, 0.55) : 'rgba(12,8,34,.92)'; rrect(ctx, x, y, w, h, 14); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = hot ? 5 : 3; ctx.stroke();
+  ctx.font = `900 ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(label, x + w / 2, y + h / 2 + 2);
+  HIT.panel.push({ r: [x, y, w, h], fn });
+}
+function ptext(t, x, y, size, col, align = 'left') { ctx.font = `bold ${size}px ${MONO}`; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillStyle = col; ctx.fillText(t, x, y); }
+function drawScoreRows(g, x, y, w, step, size) {
+  const rows = ARCADE.scores.table(g.folder);
+  for (let i = 0; i < 10; i++) { const r = rows[i], col = !r ? 'rgba(255,255,255,.22)' : i === 0 ? '#ffe14d' : i < 3 ? '#9ff0ff' : '#fff', yy = y + i * step;
+    ptext(i + 1 + '.', x + size * 2, yy, size, col, 'right'); ptext(r ? r.n : '---', x + size * 3, yy, size, col); ptext(r ? r.s.toLocaleString() : '0', x + w, yy, size, col, 'right'); }
+}
+function drawPanel() {
+  HIT.panel = []; ctx.fillStyle = 'rgba(4,2,14,.93)'; ctx.fillRect(0, 0, W, H);
+  if (panel === 'scores') {
+    const g = GAMES[panelIdx]; glowText('HIGH SCORES', W / 2, 90, 76, '#ffe14d', 24); glowText(g.title.toUpperCase(), W / 2, 190, 60, '#fff', 14);
+    drawScoreRows(g, 560, 290, 800, 58, 42);
+    pbtn('◀', 80, 420, 180, 200, '#ff2e63', () => { panelIdx = mod(panelIdx - 1, N); sfx.move(); }, 80); pbtn('▶', W - 260, 420, 180, 200, '#ff2e63', () => { panelIdx = mod(panelIdx + 1, N); sfx.move(); }, 80);
+  } else {
+    glowText('SETTINGS', W / 2, 90, 76, '#2ec5ff', 24);
+    ptext('VOLUME', 120, 230, 44, '#fff'); const v = ARCADE.volume;
+    pbtn('−', 420, 180, 110, 100, '#ff2e63', () => { ARCADE.setVolume(v - 0.1); sfx.move(); }, 70);
+    for (let i = 0; i < 10; i++) { ctx.fillStyle = i < Math.round(v * 10) ? (i > 7 ? '#ff4d5e' : i > 5 ? '#ffe14d' : '#7CFF9B') : 'rgba(255,255,255,.14)'; ctx.fillRect(560 + i * 34, 190, 26, 80); }
+    pbtn('+', 910, 180, 110, 100, '#ff2e63', () => { ARCADE.setVolume(v + 0.1); sfx.join(); }, 70);
+    const row = (label, note, y, on, fn) => { ptext(label, 120, y + 36, 40, '#fff'); ptext(note, 120, y + 78, 21, 'rgba(255,255,255,.55)'); pbtn(on ? 'ON' : 'OFF', 830, y, 190, 90, on ? '#7CFF9B' : '#8a93a6', () => { fn(); sfx.select(); }, 40); };
+    row('SHOW FRAME RATE', 'FPS COUNTER IN EVERY GAME', 340, ARCADE.showFps, () => { ARCADE.showFps = !ARCADE.showFps; });
+    row('LIGHTER GRAPHICS', 'FOR GAMES THAT HAVE IT (HOT BRASS)', 470, ARCADE.light, () => { ARCADE.light = !ARCADE.light; });
+    pbtn('GUN SETUP', 120, 620, 430, 96, '#ffe14d', () => { location.href = 'gun-setup.html'; }, 36); pbtn('IR TESTER', 590, 620, 430, 96, '#ffe14d', () => { location.href = 'ir-tester.html?tv=1'; }, 36);
+    pbtn(clearArm ? 'SURE? SHOOT AGAIN TO ERASE' : 'ERASE ALL HIGH SCORES', 120, 750, 900, 84, '#ff4d5e', () => { if (!clearArm) { clearArm = T; sfx.error(); } else { ARCADE.scores.clear(); clearArm = 0; sfx.leave(); } }, 32);
+    if (clearArm && T - clearArm > 5) clearArm = 0;
+    // frame rates measured while playing, slowest first
+    ctx.fillStyle = 'rgba(255,255,255,.05)'; rrect(ctx, 1090, 170, 750, 700, 18); ctx.fill(); ptext('FRAME RATE BY GAME', 1130, 215, 32, '#9ff0ff'); ptext('AVG  LOW', 1810, 215, 26, 'rgba(255,255,255,.6)', 'right');
+    const rates = ARCADE.rates(), list = GAMES.filter(g => rates[g.folder]).map(g => [g.title, rates[g.folder]]).sort((a, b) => a[1].avg - b[1].avg).slice(0, 15);
+    if (!list.length) { ptext('PLAY A GAME FOR A WHILE AND', 1465, 480, 28, 'rgba(255,255,255,.5)', 'center'); ptext('ITS SPEED SHOWS UP HERE.', 1465, 520, 28, 'rgba(255,255,255,.5)', 'center'); }
+    list.forEach(([t, r], i) => { const c = r.avg > 52 ? '#7CFF9B' : r.avg > 34 ? '#ffe14d' : '#ff4d5e', y = 272 + i * 39; ptext(t.toUpperCase(), 1130, y, 27, '#fff'); ptext(String(r.avg).padStart(3) + '  ' + String(r.low).padStart(3), 1810, y, 27, c, 'right'); });
+  }
+  pbtn('BACK', W / 2 - 200, 920, 400, 100, '#fff', closePanel, 48);
+}
 
 function shoot(a) {
   a.flash = 1; activity(); sfx.shot();
@@ -1619,6 +1705,8 @@ function shoot(a) {
   if (state === 'boot') { if (boot.t > 0.6) endBoot(); return; }
   if (state === 'attract') { exitAttract(); return; }
   if (state !== 'select') return;
+  if (panel) { const b = (HIT.panel || []).find(b => a.x >= b.r[0] && a.x <= b.r[0] + b.r[2] && a.y >= b.r[1] && a.y <= b.r[1] + b.r[3]); if (b) b.fn(); return; }
+  const tb = (HIT.top || []).find(b => a.x >= b.r[0] && a.x <= b.r[0] + b.r[2] && a.y >= b.r[1] && a.y <= b.r[1] + b.r[3]); if (tb) { tb.fn(); return; }
   if (!players[a.player].joined && a.player === 0) { players[0].joined = true; players[0].flash = 1; sfx.join(); }
   const x = a.x, y = a.y, inR = r => r && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
   if (inR(HIT.p2)) { toggleJoin(1, false); return; }
@@ -1630,7 +1718,7 @@ function shoot(a) {
 }
 
 function tryLaunch() {
-  if (state !== 'select') return;
+  if (state !== 'select' || panel) return;
   const g = GAMES[mod(selTarget, N)];
   if (!players[0].joined) players[0].joined = true;
   let n = players[1].joined ? 2 : 1;
@@ -1638,7 +1726,8 @@ function tryLaunch() {
   n = Math.min(n, g.players[1]);
   const sep = g.file.includes('?') ? '&' : '?';
   const url = CONFIG.playersParam ? g.file + sep + CONFIG.playersParam + '=' + n : g.file;
-  launch = { t: 0, g, n, url }; state = 'launch'; sfx.select(); music.level = 0;
+  localStorage.removeItem(ARCADE.KEYS.party);
+  launch = { t: 0, g, n, url: url + (ARCADE.light ? (url.includes('?') ? '&' : '?') + 'low=1' : '') }; state = 'launch'; sfx.select(); music.level = 0;
   store('ofa_booted', '1'); lstore('ofa_last', String(mod(selTarget, N)));
 }
 
@@ -1653,9 +1742,9 @@ function powerOn() {
 }
 function startBoot() { state = 'boot'; boot.t = 0; activity(); sfx.powerOn(); }
 function endBoot() { if (state !== 'boot') return; fadeIntroJingle(); state = 'select'; activity(); music.level = 1; store('ofa_booted', '1'); onSel(); sfx.whoosh(); }
-function enterAttract() { state = 'attract'; attract.phase = 'logo'; attract.t = 0; attract.stat = 0.5; attract.shown = 0; attract.idx = mod(selTarget, N); sfx.stat(); }
+function enterAttract() { panel = null; state = 'attract'; attract.phase = 'logo'; attract.t = 0; attract.stat = 0.5; attract.shown = 0; attract.idx = mod(selTarget, N); sfx.stat(); }
 function exitAttract() {
-  if (attract.phase === 'game') { selTarget = selTarget + (attract.idx - mod(selTarget, N)); selPos = selTarget; }
+  if (attract.phase !== 'logo') { selTarget = selTarget + (attract.idx - mod(selTarget, N)); selPos = selTarget; }
   state = 'select'; activity(); onSel();
 }
 
@@ -1666,7 +1755,7 @@ function update(dt) {
   for (const f of uiFx) { f.life -= dt; if (f.type === 'ring') f.r += 380 * dt; else { f.x += f.vx * dt; f.y += f.vy * dt; } }
   for (let i = uiFx.length - 1; i >= 0; i--) if (uiFx[i].life <= 0) uiFx.splice(i, 1);
   players.forEach(p => p.flash = Math.max(0, p.flash - dt * 2));
-  p2Need = Math.max(0, p2Need - dt); coinFlash = Math.max(0, coinFlash - dt * 2); shake = Math.max(0, shake - dt * 3);
+  p2Need = Math.max(0, p2Need - dt); noticeT = Math.max(0, noticeT - dt); coinFlash = Math.max(0, coinFlash - dt * 2); shake = Math.max(0, shake - dt * 3);
   const g = GAMES[mod(state === 'attract' && attract.phase === 'game' ? attract.idx : selTarget, N)];
   const k = 1 - Math.exp(-dt * 4); for (let i = 0; i < 3; i++) { theme.a[i] = lerp(theme.a[i], g.rgb[0][i], k); theme.b[i] = lerp(theme.b[i], g.rgb[1][i], k); }
 
@@ -1693,15 +1782,19 @@ function update(dt) {
     else if (attract.phase === 'game') {
       stepDemo(attract.demo, Math.min(dt, 0.04));
       if (attract.t > CONFIG.attractSecondsPerGame) {
-        attract.shown++; attract.idx = mod(attract.idx + 1, N); attract.t = 0; attract.stat = 0.45; sfx.stat();
-        if (attract.shown % N === 0) attract.phase = 'logo'; else { attract.demo = newDemo(GAMES[attract.idx].demo, GAMES[attract.idx]); playPreviewVideo(); }
+        if (topScore(GAMES[attract.idx])) { attract.phase = 'scores'; attract.t = 0; attract.stat = 0.45; sfx.stat(); return; }
+        nextAttract();
       }
-    }
+    } else if (attract.phase === 'scores' && attract.t > 6) nextAttract();
     music.level = 0.7;
   } else if (state === 'launch') {
     launch.t += dt; stepDemo(preview, Math.min(dt, 0.04));
     if (launch.t > 1.9 && !launch.go) { launch.go = true; location.href = launch.url; }
   }
+}
+function nextAttract() {
+  attract.phase = 'game'; attract.shown++; attract.idx = mod(attract.idx + 1, N); attract.t = 0; attract.stat = 0.45; sfx.stat();
+  if (attract.shown % N === 0) attract.phase = 'logo'; else { attract.demo = newDemo(GAMES[attract.idx].demo, GAMES[attract.idx]); playPreviewVideo(); }
 }
 
 /* ============================ DRAW ============================ */
@@ -1865,6 +1958,8 @@ function drawSelect(alpha = 1) {
   ctx.font = `bold 28px ${MONO}`; ctx.textAlign = 'right'; ctx.fillStyle = coinFlash > 0 ? '#ffe14d' : (Math.floor(T * 1.5) % 2 ? '#ffe14d' : '#fff');
   ctx.fillText(credits ? 'CREDITS ' + String(credits).padStart(2, '0') : 'FREE PLAY', W - 50, 62);
   ctx.font = `bold 20px ${MONO}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(N + ' GAMES', W - 50, 96);
+  // party / scores / settings
+  HIT.panel = []; TOPBTN.forEach(([t, col, fn], i) => pbtn(t, W / 2 - 555 + i * 380, 116, 350, 58, col, fn, 28)); HIT.top = HIT.panel;
   // cards
   const base = Math.round(selPos), list = [];
   for (let k = -3; k <= 3; k++) list.push(base + k);
@@ -1885,7 +1980,7 @@ function drawSelect(alpha = 1) {
   const g = GAMES[mod(selTarget, N)];
   glowText(g.title.toUpperCase(), W / 2, 790, 74, '#ffffff', 26);
   ctx.font = `bold 28px ${MONO}`; ctx.textAlign = 'center'; ctx.fillStyle = rgba(theme.a, 1);
-  ctx.fillText(g.genre + '   •   ' + playersLabel(g), W / 2, 848);
+  const top = topScore(g); ctx.fillText(g.genre + '   •   ' + playersLabel(g) + (top ? '   •   BEST ' + top.n + ' ' + top.s.toLocaleString() : ''), W / 2, 848);
   ctx.font = `24px ${MONO}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText(g.blurb, W / 2, 886);
   const bw = 560, bx = W / 2 - bw / 2, by = 912, pulse = 0.5 + 0.5 * Math.sin(T * 6);
   ctx.fillStyle = rgba(theme.a, 0.25 + pulse * 0.25); rrect(ctx, bx, by, bw, 54, 27); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
@@ -1896,6 +1991,8 @@ function drawSelect(alpha = 1) {
   drawPlayerPanel(0); drawPlayerPanel(1);
   if (p2Need > 0) glowText('THIS GAME NEEDS 2 PLAYERS — PLAYER 2 PRESS START', W / 2, 1000 - 10 + Math.sin(T * 20) * 2, 26, '#ff4040', 12, 'center', MONO, 'bold');
   ctx.font = `bold 17px ${MONO}`; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.fillText('SHOOT ARROWS OR SIDE CARDS TO BROWSE  •  M MUSIC', W / 2, 1060);
+  if (noticeT > 0) { ctx.fillStyle = 'rgba(40,0,10,.95)'; rrect(ctx, 260, 400, W - 520, 130, 24); ctx.fill(); ctx.strokeStyle = '#ff4040'; ctx.lineWidth = 5; ctx.stroke(); glowText(notice, W / 2, 466, 40, '#fff', 0); }
+  if (panel) drawPanel();
 }
 
 function drawAttract() {
@@ -1908,8 +2005,12 @@ function drawAttract() {
     ctx.fillStyle = rgba(theme.a, 1); for (let x = ox; x < W; x += mw) ctx.fillText(msg, x, 772);
     if (Math.floor(T * 2.5) % 2) glowText(credits ? 'PRESS START' : 'FREE PLAY  •  SHOOT TO START', W / 2, 900, 50, '#ffe14d', 24);
     ctx.font = `bold 22px ${MONO}`; ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'center'; ctx.fillText('1 OR 2 PLAYERS  •  PRESS 1 OR 2 TO JOIN', W / 2, 980);
+  } else if (attract.phase === 'scores') {
+    const g = GAMES[attract.idx]; drawSynthBg(T, theme.a, theme.b, 640); ctx.fillStyle = 'rgba(4,2,14,.72)'; ctx.fillRect(0, 0, W, H);
+    glowText('HIGH SCORES', W / 2, 110, 84, '#ffe14d', 26); glowText(g.title.toUpperCase(), W / 2, 220, 62, '#fff', 16); drawScoreRows(g, 560, 330, 800, 60, 44);
+    if (Math.floor(T * 2.5) % 2) glowText('SHOOT TO PLAY', W / 2, 1000, 50, '#ffe14d', 24);
   } else {
-    const g = GAMES[attract.idx];
+    const g = GAMES[attract.idx], top = topScore(g);
     if (g.vid && g.vidReady) ctx.drawImage(g.vid, 0, 0, W, H);
     else { drawDemo(dctx, attract.demo); ctx.drawImage(demoCanvas, 0, 0, W, H); }
     const tg = ctx.createLinearGradient(0, H - 300, 0, H); tg.addColorStop(0, 'rgba(0,0,0,0)'); tg.addColorStop(1, 'rgba(0,0,0,.85)'); ctx.fillStyle = tg; ctx.fillRect(0, H - 300, W, 300);
@@ -1919,6 +2020,7 @@ function drawAttract() {
     glowText(g.title.toUpperCase(), 60, H - 150, 92, '#ffffff', 26, 'left');
     ctx.font = `bold 30px ${MONO}`; ctx.fillStyle = rgba(theme.a, 1); ctx.textAlign = 'left'; ctx.fillText(g.genre + '  •  ' + playersLabel(g), 64, H - 86);
     if (Math.floor(T * 2.5) % 2) glowText('SHOOT TO PLAY', W - 60, H - 120, 50, '#ffe14d', 24, 'right');
+    if (top) glowText('BEST  ' + top.n + '  ' + top.s.toLocaleString(), W - 60, H - 200, 40, '#7CFF9B', 14, 'right', MONO, 'bold');
     ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.fillRect(0, H - 8, W, 8); ctx.fillStyle = rgba(theme.a, 1); ctx.fillRect(0, H - 8, W * attract.t / CONFIG.attractSecondsPerGame, 8);
   }
   if (attract.stat > 0) drawNoise(ctx, 0, 0, W, H, clamp(attract.stat / 0.3, 0, 1));

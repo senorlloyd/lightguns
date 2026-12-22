@@ -111,7 +111,8 @@
     } else { vx = clamp(st.x * 2 - 1, -0.98, 0.98); vy = clamp(st.y * 2 - 1, -0.98, 0.98); }
     var bs = [];
     function B(on) { return { pressed: !!on, touched: !!on, value: on ? 1 : 0 }; }
-    bs[0] = B(st.trigger); bs[1] = B(st.a); bs[2] = B(st.b);
+    var busy = window.ARCADE && window.ARCADE.captured;   // an arcade overlay (initials, party) is using the guns
+    bs[0] = B(st.trigger && !busy); bs[1] = B(st.a && !busy); bs[2] = B(st.b && !busy);
     for (var i = 3; i < 10; i++) bs[i] = B(false);
     for (var e = 0; e < st.extra.length; e++) bs[10 + e] = B(st.extra[e]);
     return {

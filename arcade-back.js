@@ -12,14 +12,16 @@
    OpenFIRE gamepad mode: handled by lightgun-input.js (loaded below), same A + B combo.
    ===================================================================== */
 (function () {
-  var MENU_URL = '../../index.html';
+  var MENU_URL = window.ARCADE_MENU_URL || '../../index.html';
 
   /* load the shared light gun input layer (+ optional saved settings file) next to index.html */
   (function () {
     var me = document.currentScript && document.currentScript.src;
     var base = me ? me.replace(/arcade-back\.js.*$/, '') : '../../';
-    if (window.LightGuns) return;
-    ['lightgun-config.js', 'lightgun-input.js'].forEach(function (f) {
+    var files = window.LightGuns ? [] : ['lightgun-config.js', 'lightgun-input.js'];
+    if (!window.ARCADE) files.unshift('arcade-core.js');   // games should load this in their <head>; this is the fallback
+    if (!window.ARCADE_GAMES) files.push('arcade-games.js');
+    files.forEach(function (f) {
       var s = document.createElement('script'); s.src = base + f; s.async = false;
       s.onerror = function () { s.remove(); };
       (document.head || document.documentElement).appendChild(s);
@@ -31,6 +33,7 @@
   var done = false;
   function go() {
     if (done) return; done = true;
+    try { localStorage.removeItem('triggerHappy.party'); } catch (e) { }   // leaving a game ends party mode
     flash();
     setTimeout(function () { location.href = MENU_URL; }, 180);
   }
