@@ -120,7 +120,12 @@ window.ARCADE_GAMES = (function () {
       ready: function () { return !!window.__game; },
       status: function () { var g = window.__game.S; return { title: g.mode === 'title', playing: g.mode === 'play' || g.mode === 'wave', over: g.mode === 'over' || g.mode === 'gameover', scores: [g.score, null] }; }
     },
-    'glass-factory': { status: function () { return { title: state === 'title', playing: state === 'play', over: state === 'over', scores: [score, null] }; } },
+    'glass-factory': {
+      bridge: pointer(one),
+      start: function (n) { joinBoth(n); },           // the shift starts when the glass pane is shot
+      party: function () { joinBoth(2); startGame(); shift = 1; onShift(); },
+      status: function () { return { title: state === 'title', playing: state === 'play', over: state === 'over', scores: two(players, joined) }; }
+    },
     'goose-hunt': { status: function () { return { title: game.state === 'title', playing: game.state === 'wave', over: game.state === 'gameover', scores: [game.score, null] }; } },
     'hog-run': {
       ready: function () { return !!window.__HOG && window.__HOG.state !== 'loading'; },
