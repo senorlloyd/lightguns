@@ -61,6 +61,12 @@ window.ARCADE_GAMES = (function () {
       party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 5)); advance(); left = 60; ARCADE_GAMES['shatter-range'].quick = true; },
       status: function () { return { title: state === 'title', playing: state === 'play' || (!ARCADE_GAMES['shatter-range'].quick && state !== 'title' && state !== 'over'), over: state === 'over' || (ARCADE_GAMES['shatter-range'].quick && state === 'tally'), scores: two(players, joined) }; }
     },
+    'stomp-city': {
+      bridge: pointer(one, { alt: function (i) { reload(i); } }),
+      start: function (n) { joinBoth(n); },           // the first monster is picked by shooting it
+      party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 4)); },
+      status: function () { return { title: state === 'title', playing: state !== 'title' && state !== 'over', over: state === 'over', scores: two(players, joined) }; }
+    },
     'slow-shot': {
       bridge: pointer(one, { alt: function (i) { reload(i); } }),
       start: function (n) { joinBoth(n); },           // the movie is still picked by shooting its poster
