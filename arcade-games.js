@@ -57,12 +57,9 @@ window.ARCADE_GAMES = (function () {
     },
     'shatter-range': {
       bridge: pointer(one, { alt: function (i) { reload(i); } }),
-      start: function (n) {      // range or toxic is still chosen by shooting it; then no waiting for a second player
-        var lobby = toLobby;
-        toLobby = function (m, first) { lobby(m, first); if (n === 2) joinBoth(2); menuTargets = []; countdown = 2.99; };
-      },
-      party: function () { mode = 'range'; joinBoth(2); startRound(); },
-      status: function () { return { title: state === 'title' || state === 'lobby', playing: state === 'play', over: state === 'results', scores: two(players, joined) }; }
+      start: function (n) { joinBoth(n); },           // the room is still picked by shooting it
+      party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 5)); advance(); left = 60; ARCADE_GAMES['shatter-range'].quick = true; },
+      status: function () { return { title: state === 'title', playing: state === 'play' || (!ARCADE_GAMES['shatter-range'].quick && state !== 'title' && state !== 'over'), over: state === 'over' || (ARCADE_GAMES['shatter-range'].quick && state === 'tally'), scores: two(players, joined) }; }
     },
     'slow-shot': {
       bridge: pointer(one, { alt: function (i) { reload(i); } }),
