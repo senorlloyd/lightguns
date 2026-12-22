@@ -65,9 +65,10 @@ window.ARCADE_GAMES = (function () {
       status: function () { return { title: state === 'title' || state === 'lobby', playing: state === 'play', over: state === 'results', scores: two(players, joined) }; }
     },
     'slow-shot': {
-      bridge: pointer(one),
-      start: function (n) { if (n === 2) { joinBoth(2); startGame(); } },
-      status: function () { return { title: state === 'title', playing: state === 'play' || state === 'intro', over: state === 'fail' || state === 'win', scores: two(players, joined) }; }
+      bridge: pointer(one, { alt: function (i) { reload(i); } }),
+      start: function (n) { joinBoth(n); },           // the movie is still picked by shooting its poster
+      party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 4)); startFreeze(0); },
+      status: function () { return { title: state === 'title', playing: state !== 'title' && state !== 'over' && state !== 'win', over: state === 'over' || state === 'win', scores: two(players, joined) }; }
     },
     'pinata-panic': {
       start: function (n) { startMode(n === 2 ? 'versus' : 'solo'); },
