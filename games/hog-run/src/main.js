@@ -1000,7 +1000,7 @@ function buildVehicle() {
 }
 
 // ---------------------------------------------------------------- game state
-const G = {
+const G = window.__HOG = {   // read by ../../arcade-games.js for the high score table
   state: 'loading', s: 0, speed: 0, score: 0, kills: 0, shots: 0, hits: 0, time: 0,
   shield: SHIELD_MAX, health: HEALTH_MAX, sinceHit: 99, heat: 0, overheated: false, spin: 0, fireT: 0,
   combo: 0, comboT: 0, msg: '', msgT: 0, boss: null, party: false, endT: 0, won: false,

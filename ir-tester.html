@@ -22,6 +22,8 @@
   canvas { background:#000; border:1px solid var(--line); border-radius:6px; max-width:100%; max-height:100%; }
   .help { color:var(--dim); font-size:13px; margin-top:14px; } .help b { color:var(--txt); }
   label { display:flex; gap:8px; align-items:center; color:var(--dim); font-size:13px; margin:8px 0; }
+  #tv { position:fixed; inset:0; width:100vw; height:100vh; max-width:none; max-height:none; border:0; border-radius:0; display:none; z-index:5; cursor:pointer; }
+  body.tv #tv { display:block; }
   #log { font:12px ui-monospace,monospace; color:var(--dim); white-space:pre-wrap; margin-top:10px; max-height:90px; overflow:auto; }
 </style>
 </head>
@@ -31,6 +33,7 @@
   <div class="sub">For the OpenFIRE <b>IR tester</b> firmware. Use Chrome or Edge.</div>
   <button id="connect">Connect gun (USB)</button>
   <button id="disconnect" class="secondary" disabled>Disconnect</button>
+  <button id="tvbtn" class="secondary">TV view (big, reads from across the room)</button>
   <label><input type="checkbox" id="mirror" checked> Show as seen from behind the gun</label>
   <label><input type="checkbox" id="trails" checked> Show trails</label>
 
@@ -48,11 +51,13 @@
     Each colored box is one emitter. The bar under it shows how often it was seen over the last 3 seconds,
     so a flickering bar means that emitter is weak or at the edge of the view.
     The frame is the camera's whole view. Dots near the frame edge are close to dropping out.<br><br>
+    <b>TV view</b> (or press T) fills the screen with big numbers. Click it to come back here.<br><br>
     <b>Tip:</b> the IR sensitivity setting is in the OpenFIRE App (Default / High / Max).
   </div>
   <div id="log"></div>
 </div>
 <div id="main"><canvas id="cv" width="1024" height="768"></canvas></div>
+<canvas id="tv" width="1920" height="1080"></canvas>
 
 <script>
 const COLORS = ['#ff4d5e', '#3ddc84', '#2fa8ff', '#ffcc33'];
@@ -68,10 +73,10 @@ $('dots').innerHTML = COLORS.map((c, i) => `<div class="dot" style="color:${c}">
 
 function log(m) { $('log').textContent = (m + '\n' + $('log').textContent).slice(0, 2000); }
 
-async function connect() {
+async function connect(known) {
   if (!('serial' in navigator)) { alert('This browser has no Web Serial. Use Chrome or Edge.'); return; }
   try {
-    port = await navigator.serial.requestPort();
+    port = known && known.open ? known : await navigator.serial.requestPort();
     await port.open({ baudRate: 9600 });   // USB serial ignores the rate
     // DTR on: some boards only send when the port looks "open"
     try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch (e) { }
@@ -182,9 +187,37 @@ function updatePanel(vis = []) {
   else v = '<span style="color:var(--bad)">No emitters seen.</span> Are the LEDs powered? Check with a phone camera.';
   $('verdict').innerHTML = v;
 }
-$('connect').onclick = connect; $('disconnect').onclick = disconnect;
+/* ---------- TV view: the same information, sized to read from 15 feet away ---------- */
+const tv = $('tv'), tc = tv.getContext('2d');
+function setTV(on) { document.body.classList.toggle('tv', on); }
+$('tvbtn').onclick = () => setTV(true); tv.onclick = () => setTV(false);
+addEventListener('keydown', e => { if (e.key === 't' || e.key === 'T') setTV(!document.body.classList.contains('tv')); });
+function wrap(text, x, y, w, lh) { let line = ''; for (const word of text.split(' ')) { if (tc.measureText(line + word).width > w && line) { tc.fillText(line, x, y); y += lh; line = ''; } line += word + ' '; } tc.fillText(line, x, y); }
+function drawTV() {
+  requestAnimationFrame(drawTV); if (!document.body.classList.contains('tv')) return;
+  tc.fillStyle = '#05070c'; tc.fillRect(0, 0, 1920, 1080); tc.textBaseline = 'middle';
+  const frames = hist.length || 1, pct = i => hist.filter(h => h.seen & (1 << i)).length / frames * 100;
+  tc.drawImage(cv, 40, 40, 1000, 750); tc.strokeStyle = '#38445c'; tc.lineWidth = 4; tc.strokeRect(40, 40, 1000, 750);
+  for (let i = 0; i < 4; i++) {
+    const y = 40 + i * 192, on = cur && cur.seen & (1 << i), p = cur ? pct(i) : 0;
+    tc.fillStyle = on ? COLORS[i] : '#171d2a'; tc.fillRect(1080, y, 800, 174); tc.strokeStyle = COLORS[i]; tc.lineWidth = 6; tc.strokeRect(1080, y, 800, 174);
+    tc.fillStyle = on ? '#000' : COLORS[i]; tc.textAlign = 'left'; tc.font = '900 120px system-ui'; tc.fillText('#' + (i + 1), 1110, y + 92);
+    tc.textAlign = 'right'; tc.font = '900 130px system-ui'; tc.fillText(Math.round(p) + '%', 1850, y + 94);
+  }
+  const all4 = hist.filter(h => (h.seen & 15) === 15).length / frames, n = cur ? [0, 1, 2, 3].filter(i => cur.seen & (1 << i)).length : 0;
+  const col = !cur ? '#38445c' : all4 > 0.95 ? '#3ddc84' : n >= 3 || all4 > 0.3 ? '#ffcc33' : '#ff4d5e';
+  tc.fillStyle = col; tc.fillRect(40, 820, 1840, 220); tc.fillStyle = cur ? '#000' : '#fff'; tc.textAlign = 'left';
+  tc.font = '900 150px system-ui'; tc.fillText(cur ? n + ' / 4' : '- / 4', 70, 932);
+  tc.font = '800 42px system-ui'; wrap($('verdict').textContent, 520, 856, 1340, 50);
+}
+drawTV();
+if (new URLSearchParams(location.search).get('tv')) setTV(true);
+// a gun this browser has already been given permission for connects by itself
+if ('serial' in navigator) navigator.serial.getPorts().then(ps => { if (ps.length && !port) connect(ps[0]); }).catch(() => { });
+$('connect').onclick = () => connect(); $('disconnect').onclick = disconnect;
 addEventListener('beforeunload', () => { if (port) send('Z0'); });
 draw();
 </script>
+<script>window.ARCADE_MENU_URL = 'index.html';</script><script src="arcade-back.js"></script>
 </body>
 </html>
