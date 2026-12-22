@@ -61,6 +61,11 @@ window.ARCADE_GAMES = (function () {
       party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 5)); advance(); left = 60; ARCADE_GAMES['shatter-range'].quick = true; },
       status: function () { return { title: state === 'title', playing: state === 'play' || (!ARCADE_GAMES['shatter-range'].quick && state !== 'title' && state !== 'over'), over: state === 'over' || (ARCADE_GAMES['shatter-range'].quick && state === 'tally'), scores: two(players, joined) }; }
     },
+    'rivet': {
+      bridge: pointer(one, { alt: function (i) { reload(i); } }),
+      start: function (n) { joinBoth(n); },           // the level is picked by shooting it
+      status: function () { return { title: state === 'title', playing: state === 'plan' || state === 'run' || state === 'fail' || state === 'win', over: false, scores: [null, null] }; }
+    },
     'bank-job': {
       bridge: pointer(one, { alt: function (i) { reload(i); } }),
       start: function (n) { joinBoth(n); },           // the first job is picked by shooting it
