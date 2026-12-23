@@ -61,6 +61,11 @@ window.ARCADE_GAMES = (function () {
       party: function () { joinBoth(2); startGame(Math.floor(Math.random() * 5)); advance(); left = 60; ARCADE_GAMES['shatter-range'].quick = true; },
       status: function () { return { title: state === 'title', playing: state === 'play' || (!ARCADE_GAMES['shatter-range'].quick && state !== 'title' && state !== 'over'), over: state === 'over' || (ARCADE_GAMES['shatter-range'].quick && state === 'tally'), scores: two(players, joined) }; }
     },
+    'lights-out': {
+      bridge: pointer(one, { alt: function (i) { reload(i); } }),   // A or B sets the lantern down (one player)
+      start: function (n) { joinBoth(n); startGame(n); },
+      status: function () { return { title: state === 'title', playing: state === 'play' || state === 'scare', over: state === 'over' || state === 'won', scores: [null, null] }; }
+    },
     'rivet': {
       bridge: pointer(one, { alt: function (i) { reload(i); } }),
       start: function (n) { joinBoth(n); },           // the level is picked by shooting it

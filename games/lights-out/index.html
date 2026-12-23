@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><script src="../../arcade-core.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lights Out</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{position:fixed;display:block;cursor:none;touch-action:none}body{cursor:none;user-select:none}</style>
+</head>
+<body>
+<canvas id="gl"></canvas><canvas id="c"></canvas>
+<script src="assets.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   LIGHTS OUT - a haunted house for one or two flashlights. Playtest: THE FOYER.
+
+   Your gun is a flashlight. The trigger is a camera flash. Marble statues only move when nobody is lighting them.
+   Input: light guns (through ../../arcade-games.js). Mouse: move = beam, left click = flash, right click = put the lantern down (solo).
+          Arrows + Space = player 2. Touch: drag = beam, tap = flash, second finger = lantern.
+
+   How the picture works: the room and everybody in it were modelled in 3D and saved as colour, surface direction and depth
+   (assets.js). A WebGL shader lights those pictures with real moving spotlights and traces shadows through the depth.
+   ===================================================================== */
+const VW = 1920, VH = 1080, TAU = Math.PI * 2;
+const glc = document.getElementById('gl'), cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const rnd = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.random() * a.length | 0], lerp = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const FS = 'Georgia,"DejaVu Serif","Times New Roman",serif';
+
+/* ------------------------------ screen ------------------------------ */
+let W = 1, H = 1, OX = 0, OY = 0, SC = 1, Q = 1;
+function resize() {
+  W = innerWidth; H = innerHeight; const k = Math.min(W / VW, H / VH), px = Math.min(1, k * (devicePixelRatio || 1)); OX = (W - VW * k) / 2; OY = (H - VH * k) / 2; SC = px;
+  cv.width = Math.round(VW * px); cv.height = Math.round(VH * px); glc.width = Math.round(VW * px * Q); glc.height = Math.round(VH * px * Q);
+  for (const c of [glc, cv]) { c.style.width = VW * k + 'px'; c.style.height = VH * k + 'px'; c.style.left = OX + 'px'; c.style.top = OY + 'px'; }
+  if (window.GLR) GLR.size();
+}
+const toV = p => { const k = Math.min(W / VW, H / VH); return { x: clamp((p.x - OX) / k, -80, VW + 80), y: clamp((p.y - OY) / k, -80, VH + 80) }; };
+
+/* ------------------------------ players ------------------------------ */
+const PC = ['#bfe0ff', '#ffd9a0'];
+const players = [0, 1].map(i => ({ i, x: innerWidth * (.4 + i * .2), y: innerHeight * .55, seen: false, joined: false, bx: VW * (.4 + i * .2), by: 600, cool: 0, flash: 0, L: [i ? 1.05 : -1.05, -.7, .1], D: [0, 0, 1], hit: [0, 0, 9], on: 0, flick: 1 }));
+const keys = {}, isOff = (x, y) => x <= 2 || y <= 2 || x >= innerWidth - 3 || y >= innerHeight - 3;
+let touchT = -9;
+addEventListener('mousemove', e => { if (performance.now() - touchT < 900) return; const p = players[0]; p.x = e.clientX; p.y = e.clientY; p.seen = true; });
+addEventListener('mousedown', e => { audioInit(); if (performance.now() - touchT < 900) return; const p = players[0]; p.x = e.clientX; p.y = e.clientY; p.seen = true; if (e.button === 0 && !isOff(p.x, p.y)) trigger(0); else reload(0); });
+addEventListener('contextmenu', e => e.preventDefault());
+const T0 = { x: 0, y: 0, t: 0 };
+cv.addEventListener('touchstart', e => { e.preventDefault(); audioInit(); touchT = performance.now(); const t = e.changedTouches[0], p = players[0]; p.seen = true; if (e.touches.length > 1) { const s = [p.x, p.y]; p.x = t.clientX; p.y = t.clientY; reload(0); p.x = s[0]; p.y = s[1]; return; } p.x = t.clientX; p.y = t.clientY; T0.x = p.x; T0.y = p.y; T0.t = touchT; }, { passive: false });
+cv.addEventListener('touchmove', e => { e.preventDefault(); touchT = performance.now(); const t = e.touches[0]; players[0].x = t.clientX; players[0].y = t.clientY; }, { passive: false });
+cv.addEventListener('touchend', e => { e.preventDefault(); touchT = performance.now(); const p = players[0]; if (!e.touches.length && touchT - T0.t < 260 && Math.hypot(p.x - T0.x, p.y - T0.y) < 14) trigger(0); }, { passive: false });
+addEventListener('keydown', e => {
+  audioInit(); keys[e.code] = true; const p = players[1];
+  if (/^(Arrow|Space)/.test(e.code)) { e.preventDefault(); if (!p.seen) { p.seen = true; p.x = innerWidth * .6; p.y = innerHeight * .5; } }
+  if (e.code === 'Space' && !e.repeat) trigger(1); if (e.code === 'KeyR') reload(0);
+  if (e.code === 'KeyF') { try { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => { }); } catch (x) { } }
+  if (e.code === 'Escape' && !e.repeat) toTitle();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+/* ------------------------------ sound (all synthesized) ------------------------------ */
+let AC = null, sfxBus, musBus, noiseBuf, voices = 0, revb;
+function audioInit() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)(); const comp = AC.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 8; comp.connect(AC.destination);
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    // a big empty hall
+    revb = AC.createConvolver(); const n = AC.sampleRate * 2.6 | 0, ir = AC.createBuffer(2, n, AC.sampleRate); for (let c = 0; c < 2; c++) { const q = ir.getChannelData(c); let lp = 0; for (let i = 0; i < n; i++) { const t = i / n; lp += ((Math.random() * 2 - 1) - lp) * (.5 - .4 * t); q[i] = lp * Math.pow(1 - t, 2.6); } } revb.buffer = ir;
+    const wet = AC.createGain(); wet.gain.value = .55; revb.connect(wet); wet.connect(comp);
+    sfxBus = AC.createGain(); sfxBus.gain.value = .8; sfxBus.connect(comp); sfxBus.connect(revb); musBus = AC.createGain(); musBus.gain.value = .5; musBus.connect(comp); bed();
+  } catch (e) { AC = null; }
+}
+const env = (v, t, g, d, a) => { v.gain.setValueAtTime(.0001, t); v.gain.exponentialRampToValueAtTime(g, t + a); v.gain.exponentialRampToValueAtTime(.0004, t + d); };
+const panTo = (pan, bus) => { const p = AC.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); p.connect(bus); return p; };
+function nz(dur, type, f0, f1, g, at = 0, pan = 0, q = .7, a = .004) {
+  if (!AC || voices > 50) return; const t = AC.currentTime + at, s = AC.createBufferSource(), f = AC.createBiquadFilter(), v = AC.createGain(); s.buffer = noiseBuf; s.loop = true; f.type = type; f.Q.value = q;
+  f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur); env(v, t, g, dur, a); s.connect(f); f.connect(v); v.connect(panTo(pan, sfxBus)); s.start(t, Math.random()); s.stop(t + dur + .03); voices++; s.onended = () => voices--;
+}
+function tn(f0, f1, dur, type, g, at = 0, pan = 0, a = .004, lp = 0) {
+  if (!AC || voices > 50) return; const t = AC.currentTime + at, o = AC.createOscillator(), v = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(10, f1), t + dur); env(v, t, g, dur, a); let k = o; if (lp) { const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; o.connect(f); k = f; } k.connect(v); v.connect(panTo(pan, sfxBus)); o.start(t); o.stop(t + dur + .03); voices++; o.onended = () => voices--;
+}
+const N2F = n => 440 * Math.pow(2, (n - 69) / 12);
+let bedG = null, dreadG = null, dreadF = null;
+function bed() {   // rain on glass, the house breathing, and a low chord that swells with danger
+  const loop = (f, q, g, type) => { const s = AC.createBufferSource(), b = AC.createBiquadFilter(), v = AC.createGain(); s.buffer = noiseBuf; s.loop = true; b.type = type; b.frequency.value = f; b.Q.value = q; v.gain.value = g; s.connect(b); b.connect(v); v.connect(musBus); s.start(0, Math.random()); return v; };
+  loop(3200, .4, .035, 'bandpass'); loop(700, .5, .03, 'bandpass'); const wind = loop(240, 3, .12, 'bandpass'); const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = .07; lg.gain.value = .07; l.connect(lg); lg.connect(wind.gain); l.start();
+  const mk = (list, g, lp) => { const v = AC.createGain(), f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.connect(v); v.gain.value = g; v.connect(musBus); for (const n of list) for (const d of [-5, 6]) { const o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.value = N2F(n); o.detune.value = d; const og = AC.createGain(); og.gain.value = .12; o.connect(og); og.connect(f); o.start(); } return [v, f]; };
+  [bedG] = mk([26, 33], .5, 150); [dreadG, dreadF] = mk([38, 44, 45, 51], 0, 300);
+}
+const SFX = {
+  flash() { nz(.09, 'highpass', 3000, 6000, .5); tn(60, 40, .18, 'sine', .7); tn(1800, 9500, 2.6, 'sine', .03, .3, 0, 1.2); },
+  dry() { tn(900, 700, .05, 'square', .08); },
+  scrape(pan, near) { const g = .25 + near * .55; nz(.75, 'bandpass', 320, 190, g, 0, pan, 5, .05); nz(.7, 'bandpass', 1300, 800, g * .4, .03, pan, 7, .08); tn(52, 38, .5, 'sine', g, .55, pan); nz(.12, 'lowpass', 300, 80, g, .68, pan); },
+  fuse() { [74, 81, 86].forEach((n, i) => tn(N2F(n), N2F(n), 1.3, 'sine', .16, i * .09)); nz(.06, 'highpass', 4000, 3000, .2); },
+  tick(p) { tn(p ? 1250 : 980, 700, .03, 'square', .035, 0, -.35, .001, 2500); },
+  chime(n) { for (let i = 0; i < n; i++) for (const [k, g] of [[1, .3], [2.76, .12], [5.4, .05]]) tn(196 * k, 195 * k, 2.6, 'sine', g, i * 1.5, -.35); },
+  heart(g) { tn(62, 38, .16, 'sine', g); tn(54, 34, .2, 'sine', g * .75, .24); },
+  thunder(d = 0) { nz(3.4, 'lowpass', 420, 45, 1.1, d, rnd(-.4, .4), .4, .12); nz(.4, 'lowpass', 1800, 200, .5, d, 0, .4, .01); },
+  creak(pan) { const f = rnd(180, 330); for (let i = 0; i < 9; i++) tn(f * (1 + i * .035), f * (1 + i * .04), .05, 'sawtooth', .05, i * rnd(.05, .09), pan, .004, 1400); },
+  steps(pan) { for (let i = 0; i < 5; i++) { tn(74, 46, .14, 'sine', .3, i * .62, pan + i * .16); nz(.05, 'lowpass', 500, 200, .12, i * .62, pan + i * .16); } },
+  whisper(pan) { let t = 0; for (let i = 0; i < 9; i++) { const d = rnd(.07, .2); nz(d, 'bandpass', pick([1700, 2400, 3200, 4500]), pick([1500, 2600, 3800]), .11, t, pan, 4, .03); t += d * .85; } },
+  keys(pan) { for (let i = 0; i < 9; i++) tn(rnd(3200, 6200), rnd(3000, 5200), rnd(.08, .3), 'sine', .05, i * rnd(.04, .09), pan); },
+  sting() { [50, 56, 57, 63, 69].forEach((n, i) => tn(N2F(n) * .97, N2F(n) * 1.03, 1.6, 'sawtooth', .1, 0, (i - 2) * .3, .01, 2600)); tn(40, 28, 1.5, 'sine', .8); },
+  scream() { for (let i = 0; i < 9; i++) tn(rnd(700, 1500), rnd(1500, 2600), 1.1, 'sawtooth', .13, 0, rnd(-1, 1), .008, 5000); nz(1.2, 'bandpass', 1400, 2600, 1.1, 0, 0, 1.2, .005); nz(.8, 'highpass', 3000, 5200, .5); tn(70, 26, 1.4, 'sine', 1.1); },
+  wail(pan) { for (const k of [1, 1.5, 2.02]) tn(420 * k, 190 * k, 1.8, 'sawtooth', .1, 0, pan, .05, 1900); nz(1.7, 'bandpass', 2200, 500, .6, 0, pan, 1.5, .05); },
+  sizzle(pan) { nz(.16, 'highpass', 2500, 4200, .16, 0, pan); },
+  blackout() { tn(120, 24, 1.3, 'sawtooth', .5, 0, 0, .005, 400); nz(.1, 'highpass', 2000, 4000, .5); },
+  power() { tn(30, 60, 2.6, 'sawtooth', .5, 0, 0, 1.2, 260); [50, 57, 62, 66, 69, 74].forEach((n, i) => { tn(N2F(n), N2F(n), 6, 'triangle', .13, .9 + i * .16, (i - 2.5) * .25, .5); tn(N2F(n + 12), N2F(n + 12), 5, 'sine', .05, 1.2 + i * .16, 0, .6); }); },
+  box(slow = 1) { [74, 77, 81, 80, 77, 74, 73, 69].forEach((n, i) => { const t = i * .52 * slow * (1 + i * .035); tn(N2F(n), N2F(n) * .997, 1.4, 'sine', .07, t, .4); tn(N2F(n) * 3.01, N2F(n) * 3, .4, 'sine', .018, t, .4); }); }
+};
+
+/* ------------------------------ the camera the room was photographed with ------------------------------ */
+const CF = 24.5 / 36 * VW, HY = VH / 2 + .055 * VW, CAMY = -6.4, CAMZ = 1.7;       // focal length in screen units, eye level, where the camera stood
+const proj = (x, y, z) => { const D = y - CAMY, k = CF / D; return { x: VW / 2 + x * k, y: HY - (z - CAMZ) * k, k, D }; };
+const unproj = (sx, sy, D) => [(sx - VW / 2) / CF * D, (HY - sy) / CF * D, D];      // view space: right, up, forward
+let zmap = null; const ZW = 480, ZH = 270, depthAt = (x, y) => zmap ? zmap[clamp(y / VH * ZH | 0, 0, ZH - 1) * ZW + clamp(x / VW * ZW | 0, 0, ZW - 1)] : 9;
+
+/* ------------------------------ WebGL ------------------------------ */
+var GLR = null;
+const VS = `#version 300 es
+in vec2 p;uniform vec4 box;out vec2 v;void main(){v=p;vec2 q=mix(box.xy,box.zw,p);gl_Position=vec4(q.x*2.-1.,1.-q.y*2.,0.,1.);}`;
+const F_G = `#version 300 es
+precision highp float;precision highp int;in vec2 v;uniform sampler2D A,N,Z;uniform float sprite,D,flip,burn,dark,time;layout(location=0)out vec4 o0;layout(location=1)out vec4 o1;
+float h(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5);}float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+void main(){vec2 u=v;if(flip>.5)u.x=1.-u.x;vec4 a=texture(A,u),n=texture(N,u),z=texture(Z,u);float d,em=0.;vec3 c=a.rgb;
+if(sprite>.5){if(z.r<.5)discard;d=D+z.g*2.-1.;if(flip>.5)n.x=1.-n.x;c*=dark;
+ if(burn>0.){float q=ns(u*vec2(9,16))*.6+ns(u*vec2(26,44)+time*.6)*.4-(burn*1.25-.12);if(q<0.)discard;if(q<.09){em=1.;c=mix(vec3(1.,.93,.6),vec3(.95,.22,.03),q/.09);}}}
+else d=(z.r*255.*256.+z.g*255.)/65535.*20.;
+float s=n.b;o0=vec4(c,em>.5?1.:sprite>.5?.5+s*.45:s*.48);float e=clamp(d/20.,0.,1.)*65535.,hi=floor(e/256.);o1=vec4(n.xy,hi/255.,(e-hi*256.)/255.);gl_FragDepth=clamp(d/20.,0.,1.);}`;
+const F_L = `#version 300 es
+precision highp float;precision highp int;in vec2 v;out vec4 o;uniform sampler2D A,B,M,I;uniform vec2 res;uniform float time,moon,lit,fl,fade,aspect,red;uniform vec3 LP[2],LD[2],LC[2],HP[2],FP;uniform vec2 lon;uniform vec4 lan;
+const float F=${CF.toFixed(3)},HYY=${HY.toFixed(3)};
+float dz(vec2 u){vec4 b=texture(B,vec2(u.x,1.-u.y));return(b.z*255.*256.+b.w*255.)/65535.*20.;}
+vec3 vp(vec2 u,float d){return vec3((u.x*1920.-960.)/F*d,(HYY-u.y*1080.)/F*d,d);}
+vec2 pj(vec3 p){return vec2((960.+p.x/p.z*F)/1920.,(HYY-p.y/p.z*F)/1080.);}
+float ign(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
+float shadow(vec3 P,vec3 N,vec3 L,float far,float j){vec3 d=L-P;float len=length(d);d/=len;float m=min(len*.92,far);vec3 s=P+N*.025;float k=1.;for(int i=0;i<14;i++){float t=(float(i)+j)/14.;t=t*t*m+.03;vec3 q=s+d*t;if(q.z<.3)break;vec2 u=pj(q);if(u.x<0.||u.x>1.||u.y<0.||u.y>1.)break;float g=q.z-dz(u);if(g>.02+t*.02&&g<.75){k=0.;break;}}return k;}
+float hh(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5);}float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hh(i),hh(i+vec2(1,0)),f.x),mix(hh(i+vec2(0,1)),hh(i+vec2(1,1)),f.x),f.y);}
+void main(){vec2 u=vec2(v.x,v.y);vec4 a=texture(A,vec2(u.x,1.-u.y)),b=texture(B,vec2(u.x,1.-u.y));float d=(b.z*255.*256.+b.w*255.)/65535.*20.;vec3 al=pow(a.rgb,vec3(2.2)),P=vp(u,d),V=-normalize(P);bool sp=a.a>.49,em=a.a>.985;float gl=sp?(a.a-.5)/.45:a.a/.48;
+vec2 nn=b.xy*2.-1.;vec3 N=normalize(vec3(nn,-sqrt(max(0.,1.-dot(nn,nn)))));float j=ign(gl_FragCoord.xy);vec3 c=vec3(0);
+if(!sp){vec3 m=pow(texture(M,u).rgb,vec3(2.2));c+=m*moon;if(lit>0.)c+=pow(texture(I,u).rgb,vec3(2.2))*lit*vec3(.92,1.06,1.22);}
+else{vec3 w=normalize(vec3(0.,3.2,11.5)-P);c+=al*vec3(.45,.65,1.)*(max(0.,dot(N,w))*2.2+.05+pow(1.-max(0.,dot(N,V)),3.)*.9)*moon;c+=al*vec3(1.,.66,.36)*lit*(.16+.75*max(0.,dot(N,normalize(vec3(0.,2.6,6.6)-P)))+.45*max(0.,dot(N,normalize(vec3(0.,2.5,-2.)-P))));}
+for(int i=0;i<2;i++){float on=i==0?lon.x:lon.y;if(on<=0.)continue;vec3 q=P-LP[i];float r=length(q);q/=r;
+ vec2 ao=(u-pj(HP[i]))*vec2(1920.,1080.);float th=length(ao)/195.;if(th<1.9){float k=exp(-th*th*3.2)*1.25+.5*smoothstep(1.06,.86,th)*(1.+.22*sin(th*17.))+.035*smoothstep(1.9,.9,th);float nl=max(0.,dot(N,-q));if(nl>0.){float sh=k>.03?shadow(P,N,LP[i],4.2,j):1.;vec3 hv=normalize(V-q);float s=pow(max(0.,dot(N,hv)),mix(6.,110.,gl*gl))*gl*gl*gl*.4;c+=LC[i]*on*k*sh*(al*nl+s*nl)*205./(r*r+72.);}}
+ vec3 e=HP[i]-P;float er=dot(e,e);c+=al*LC[i]*on*.34*max(0.,.35+.65*dot(N,e/sqrt(er+.001)))/(er+.55);
+ // the beam in the dusty air
+ vec3 R=-V,w0=-LP[i];float bb=dot(R,LD[i]),dd=dot(R,w0),ee=dot(LD[i],w0),den=1.-bb*bb;float sc=(ee-bb*dd)/max(den,.0005),tc=(bb*ee-dd)/max(den,.0005);float ln=distance(LP[i],HP[i]);sc=clamp(sc,.25,ln);tc=max(.01,dot(LP[i]+LD[i]*sc,R));float ds=distance(LP[i]+LD[i]*sc,R*tc),rad=.03+sc*.142;if(tc<length(P)){float g=smoothstep(rad,0.,ds);g*=g;c+=LC[i]*on*g*.017*smoothstep(.2,2.2,sc)/(1.+sc*.1)*(.55+.9*ns(vec2(sc*1.6-time*.12,ds*3.+time*.09+float(i)*7.)));}}
+if(fl>0.){vec3 q=FP-P;float r=length(q);q/=r;float nl=max(0.,dot(N,q));bool up=FP.y<0.;float sh=up?1.:shadow(P,N,FP,3.,j);vec3 hv=normalize(V+q);c+=(al*(nl*sh+(lon.x+lon.y>0.?.08:.02))+pow(max(0.,dot(N,hv)),60.)*gl*gl*gl*.25)*vec3(.9,.96,1.)*fl*(up?5./(r*r+.8):140./(r*r+48.));}
+if(lan.w>0.){vec3 q=lan.xyz-P;float r=length(q);q/=r;float nl=max(0.,dot(N,q)*.85+.15);float sh=r<2.6&&!sp?shadow(P,N,lan.xyz,2.,j):1.;c+=al*vec3(1.,.58,.22)*lan.w*nl*sh*2.6/(r*r+.25)*smoothstep(3.6,1.,r);vec2 lu=pj(lan.xyz);float gd=length((u-lu)*vec2(1.777,1.));c+=vec3(1.,.55,.2)*lan.w*(.010/(gd*gd*60.+.03))*step(lan.z-.25,d);}
+if(em)c+=al*2.2;c.r*=1.+red;c.gb*=1.-red*.6;
+vec2 q=u-.5;c*=1.-dot(q,q)*.75;c=c*1.35;c=c*(1.+c*.12)/(1.+c*.62);c=pow(max(c,0.),vec3(1./2.2));c+=(hh(gl_FragCoord.xy+fract(time)*91.)-.5)*.022;o=vec4(c*fade,1.);}`;
+function initGL(imgs) {
+  const gl = glc.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' }); if (!gl) return null;
+  const pg = (f, un) => { const p = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, f]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); } gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p); const u = {}; for (const n of un) u[n] = gl.getUniformLocation(p, n); return { p, u }; };
+  const G = pg(F_G, ['box', 'A', 'N', 'Z', 'sprite', 'D', 'flip', 'burn', 'dark', 'time']), Lp = pg(F_L, ['box', 'A', 'B', 'M', 'I', 'res', 'time', 'moon', 'lit', 'fl', 'fade', 'red', 'LP', 'LD', 'LC', 'HP', 'FP', 'lon', 'lan']);
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  const T = {}; for (const k in imgs) { const near = /_z$/.test(k), t = T[k] = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imgs[k]); if (!near) gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, near ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, near ? gl.NEAREST : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); }
+  let fb = null, ta, tb, rb, gw, gh, key = '';
+  const size = () => {
+    if (fb) { gl.deleteFramebuffer(fb); gl.deleteTexture(ta); gl.deleteTexture(tb); gl.deleteRenderbuffer(rb); } gw = glc.width; gh = glc.height; const mk = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, gw, gh); for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b); return t; };
+    ta = mk(); tb = mk(); rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gw, gh); fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ta, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, tb, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb); gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]); key = '';
+  };
+  const bind = (n, t, loc) => { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, n); };
+  /* everything solid, redrawn only when somebody has moved */
+  const scene = (list, t) => {
+    const k = JSON.stringify(list); if (k === key && !list.some(s => s.burn > 0)) return; key = k; gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, gw, gh); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.clearDepth(1); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(G.p); const u = G.u; gl.uniform1f(u.time, t);
+    const put = (n, box, sp, D, flip, burn, dark) => { bind(0, T[n + '_a'], u.A); bind(1, T[n + '_n'], u.N); bind(2, T[n + '_z'], u.Z); gl.uniform4f(u.box, box[0] / VW, box[1] / VH, box[2] / VW, box[3] / VH); gl.uniform1f(u.sprite, sp); gl.uniform1f(u.D, D); gl.uniform1f(u.flip, flip ? 1 : 0); gl.uniform1f(u.burn, burn || 0); gl.uniform1f(u.dark, dark == null ? 1 : dark); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+    put('room', [0, 0, VW, VH], 0, 0); for (const s of list) put(s.n, s.box, 1, s.D, s.flip, s.burn, s.dark);
+  };
+  const light = o => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, glc.width, glc.height); gl.disable(gl.DEPTH_TEST); gl.useProgram(Lp.p); const u = Lp.u; bind(0, ta, u.A); bind(1, tb, u.B); bind(2, T.moon, u.M); bind(3, T.lit, u.I); gl.uniform4f(u.box, 0, 0, 1, 1);
+    for (const k of ['time', 'moon', 'lit', 'fl', 'fade', 'red']) gl.uniform1f(u[k], o[k]); gl.uniform3fv(u.LP, o.LP); gl.uniform3fv(u.LD, o.LD); gl.uniform3fv(u.LC, o.LC); gl.uniform3fv(u.HP, o.HP); gl.uniform3fv(u.FP, o.FP); gl.uniform2fv(u.lon, o.lon); gl.uniform4fv(u.lan, o.lan); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  return { gl, size, scene, light };
+}
+
+/* ------------------------------ who stands where ------------------------------ */
+// world metres: x left/right, y into the room, z up. [x, y, z, pose, mirrored]
+const PATHS = [
+  { from: 'LEFT DOOR', st: [[-4.2, 3.25, 0, 0, 0], [-3.05, 1.5, 0, 1, 0], [-2.15, -1.3, 0, 2, 0], [-1.05, -3.75, 0, 3, 0]] },
+  { from: 'RIGHT DOOR', st: [[4.2, 3.3, 0, 0, 1], [2.7, 1.5, 0, 1, 1], [1.95, -1.5, 0, 2, 1], [1.1, -3.7, 0, 3, 1]] },
+  { from: 'STAIRS', st: [[-1.15, 4.7, 2.55, 0, 0], [.15, 2.55, 1.7, 1, 1], [.1, .75, .51, 2, 0], [.02, -2.9, 0, 3, 1]] }];
+const KEEP = [[0, 4.35, 2.55], [-3.3, 4.35, 2.71], [3.4, 4.35, 2.71], [-4.2, 3.4, 0], [4.2, 3.4, 0], [0, .8, .51]];
+const SPOTS = [{x:1378,y:738,a:0},{x:432,y:900,a:0},{x:1190,y:905,a:0},{x:62,y:900,a:1},{x:1738,y:832,a:1},{x:655,y:556,a:1},{x:905,y:160,a:2},{x:420,y:478,a:2},{x:1060,y:446,a:2},{x:1395,y:206,a:2},{x:1480,y:925,a:0},{x:960,y:688,a:1},{x:738,y:742,a:1},{x:1292,y:546,a:1},{x:1560,y:478,a:2},{x:528,y:206,a:2}];   // where fuses can hide, in screen units
+const BOXP = [1672,652];
+const boxOf = (n, x, y, z, flip, k = 1) => { const s = SPR[n], p = proj(x, y, z), a = flip ? -s[2] : s[0], b = flip ? -s[0] : s[2]; return { box: [p.x + a * p.k * k, HY - (z + s[3] * k - CAMZ) * p.k, p.x + b * p.k * k, HY - (z + s[1] * k - CAMZ) * p.k], D: p.D, p }; };
+
+const NF = 5, BOX = NF, BOSS = NF + 1, tier = a => a === 0 ? 0 : a < 3 ? 1 : 2;   // act 0 to 4 = fuses found, then the fuse box, then her
+const PACE = [9, 2.9, 2.6, 2.4, 2.2, 2.3, 3.6];                              // seconds a statue needs in the dark for one step
+
+/* ------------------------------ state ------------------------------ */
+let state = 'load', stT = 0, clock = 0, act = 0, actT = 0, candles = 3, fuses = 0, got = 0, taken = [], item = null, statues = [], boss = null, lantern = null, moonL = 0, lit = 0, fade = 0, flashL = 0, red = 0, shake = 0, msg = null, tip = null, tipSeen = {}, evT = 6, tickT = 0, tock = 0, heartT = 0, danger = 0, scare = null, scares = 0, playT = 0, boxFill = 0, glimpse = 0, startAct = 0, hideT = 0, bolt = [], boxMusic = 20, best = 0, ember = [];
+try { best = +localStorage.getItem('lightsout-foyer') || 0; } catch (e) { }
+const go = s => { state = s; stT = 0; }, duo = () => players[0].joined && players[1].joined, live = () => state === 'play' || state === 'scare';
+const say = (t, s = 3.2, c = '#e9e2d2') => { msg = { t, s, T: s, c }; }, teach = (k, t, s = 5) => { if (!tipSeen[k]) { tipSeen[k] = 1; tip = { t, s, T: s }; } };
+const lightning = (big = 1) => { bolt = [[0, .9 * big], [.09, .15], [.16, 1.15 * big], [.26, .3], [.34, .75 * big], [.75, 0]]; bolt.t = 0; if (AC) SFX.thunder(rnd(.35, 1.1)); };
+const STAT = i => ({ i, k: 0, t: 0, on: false, shown: false, safe: 0, gone: 0 });
+function toTitle() { go('title'); lit = 0; act = 0; fuses = 0; boss = null; lantern = null; statues = PATHS.map((_, i) => STAT(i)); statues[0].shown = true; statues[2].shown = true; statues[2].k = 1; item = null; msg = tip = null; scare = null; glimpse = 0; moonL = 0; red = 0; ember = []; }
+function startGame(n) { if (n) for (let i = 0; i < 2; i++) players[i].joined = i < n; if (!players[0].joined && !players[1].joined) players[0].joined = true; candles = 3; scares = 0; playT = 0; taken = []; tipSeen = {}; beginAct(0); }
+function beginAct(a) {
+  act = a; actT = 0; startAct = a; go('play'); scare = null; boss = null; boxFill = 0; red = 0; glimpse = 0; lit = 0; lantern = null; tip = null; statues = PATHS.map((_, i) => STAT(i)); fuses = Math.min(a, NF); evT = 5; statues[0].shown = true;
+  if (a === 0) { lit = 1; bolt = []; say('THE FOYER', 3); taken = []; } else say(a < NF ? 'FIND THE FUSES' : a === BOX ? 'BACK TO THE FUSE BOX' : 'BOTH LIGHTS. TOGETHER.', 3);
+  wake(); item = null; hideT = a === 0 ? 5 : 1; if (a === BOSS) bossStart();
+}
+function wake() { statues.forEach((s, i) => { const on = act >= BOSS ? false : act === BOX ? true : act >= 1 && i < [0, 1, 1, 2, 3][act]; if (on && !s.on) { s.on = true; s.shown = true; s.t = -1; } }); }
+function hide() { const c = SPOTS.filter((s, i) => !taken.includes(i) && s.a === tier(act)); const s = pick(c.length ? c : SPOTS), i = SPOTS.indexOf(s); taken.push(i); const d = s.d || depthAt(s.x, s.y) - .16; item = { x: s.x, y: s.y, D: d, k: Math.max(1.25, 74 / (.25 * CF / d)), hold: 0, spot: i }; }
+
+/* ------------------------------ lighting tests ------------------------------ */
+const SPOTR = 150;      // how close to the middle of a beam counts as lit, screen units
+const beamOn = p => p.joined && p.on > .5;
+const inBox = (b, x, y, m) => x > b[0] - m && x < b[2] + m && y > b[1] - m && y < b[3] + m;
+const lampOn = b => lantern && state !== 'title' && inBox(b, lantern.x, lantern.y, 170);
+function litBy(b, m = 70) { let n = 0; for (const p of players) if (beamOn(p) && inBox(b, p.bx, p.by, m)) n++; if (lampOn(b)) n++; return n; }
+
+/* ------------------------------ shooting: the camera flash ------------------------------ */
+const BTN = () => state === 'title' ? [['go', 960, 905, 520, 84, 'GO INSIDE']] : state === 'over' ? [['retry', 960, 800, 460, 84, 'TRY AGAIN'], ['title', 960, 915, 460, 70, 'LEAVE']] : state === 'won' && stT > 5 ? [['title', 960, 960, 420, 74, 'DONE']] : [];
+function trigger(i) {
+  audioInit(); const p = players[i]; if (state === 'load') return; const v = toV(p); p.bx = v.x; p.by = v.y; const was = p.joined; p.joined = true; p.on = 1;
+  for (const [n, x, y, w, h] of BTN()) if (Math.abs(v.x - x) < w / 2 + 20 && Math.abs(v.y - y) < h / 2 + 14 && stT > .4) { SFX.dry(); if (n === 'go') startGame(0); else if (n === 'retry') { candles = 3; beginAct(startAct); } else toTitle(); return; }
+  if (!was) { if (duo()) lantern = null; if (state !== 'title') say('A SECOND LIGHT', 2); SFX.flash(); p.flash = .5; return; }
+  if (state !== 'play' && state !== 'title') return; if (p.cool > 0) { SFX.dry(); return; }
+  p.cool = 7; p.flash = 1; flashL = 1; SFX.flash(); if (state === 'title') return;
+  let hit = 0; for (const s of statues) if (s.shown && !s.gone) { s.safe = Math.max(s.safe, 2.2); const b = boxOf('lady' + PATHS[s.i].st[s.k][3], ...PATHS[s.i].st[s.k].slice(0, 3)).box; if (s.on && s.k > 0 && inBox(b, v.x, v.y, 60)) { s.gone = 1; hit = 1; } }
+  if (boss && boss.st === 'near' && inBox(boss.box, v.x, v.y, 120)) { boss.t += 1.6; boss.rec = .8; SFX.wail(0); }
+  if (hit) { SFX.scrape(v.x / 960 - 1, .3); teach('sent', 'THE FLASH SENDS HER BACK TO THE START', 4); }
+}
+function reload(i) { audioInit(); const p = players[i]; if (!p.joined || state !== 'play') return; if (duo()) return; const v = toV(p); v.x = clamp(v.x, 60, VW - 60); v.y = clamp(v.y, 60, VH - 60); const d = Math.max(1.2, depthAt(v.x, v.y) - .45); lantern = { x: v.x, y: v.y, P: unproj(v.x, v.y - 20, d), f: 0 }; nz(.1, 'bandpass', 900, 500, .4, 0, v.x / 960 - 1, 3); tn(1400, 1300, .25, 'sine', .08, 0, v.x / 960 - 1); }
+
+/* ------------------------------ the house ------------------------------ */
+function attack(s) { go('scare'); scares++; candles--; scare = { t: 0, s: s, who: s === 'k' ? 'keeper1' : 'lady5' }; SFX.scream(); shake = 1; msg = tip = null; }
+function stepStatues(dt) {
+  danger = 0; let near = null;
+  for (const s of statues) {
+    if (s.gone) { s.gone += dt; if (s.gone > 1.35) { s.gone = 0; s.k = 0; s.t = -3; } continue; } if (!s.on || !s.shown) continue;
+    const q = PATHS[s.i].st[s.k], b = boxOf('lady' + q[3], q[0], q[1], q[2], q[4]).box, n = litBy(b); s.lit = n; s.safe = Math.max(0, s.safe - dt); if (s.k >= 2) danger = Math.max(danger, (s.k - 1) * .5 * (n ? .6 : 1));
+    if (n) { s.t = Math.min(s.t + dt * .0, .0); if (s.k > 0) teach('hold', 'SHE ONLY MOVES IN THE DARK. KEEP A LIGHT ON HER', 5); continue; } if (s.safe > 0 || moonL > .5 || lit > .3) continue;
+    const pace = Math.max(s.k === 3 ? 2.5 : 0, PACE[act]) * (duo() ? 1 : 1.3); s.t += dt; if (s.t > pace) { s.t = rnd(-.6, .2); if (s.k === 3) { attack(s); return; } s.k++; const Q2 = PATHS[s.i].st[s.k]; SFX.scrape(Q2[0] / 4, s.k / 3); if (s.k === 2) teach('flash', 'TOO CLOSE? AIM AT HER AND PULL THE TRIGGER', 5); if (s.k === 3) { teach('flash', 'AIM AT HER AND PULL THE TRIGGER', 4); SFX.whisper(Q2[0] / 3); } }
+  }
+}
+const HOLD = 1.5;
+function stepItem(dt) {
+  if (!item) { if (act < NF && (hideT -= dt) < 0) hide(); return; } let on = 0; for (const p of players) if (beamOn(p) && Math.hypot(p.bx - item.x, p.by - item.y) < 85) { on = 1; p.busy = 1; }
+  if (on) { item.hold += dt; if (item.hold > HOLD) { SFX.fuse(); for (let i = 0; i < 26; i++) ember.push({ x: item.x, y: item.y, vx: rnd(-220, 220), vy: rnd(-260, 60), t: rnd(.4, 1), c: '255,214,120' }); fuses++; const a = act + 1; item = null; act = a; actT = 0; startAct = a; evT = rnd(3, 5); boxFill = 0; if (a < NF) { hideT = 1.6; say(['', 'ONE FUSE', 'TWO', 'THREE', 'FOUR'][NF - fuses] + ' LEFT', 2.4); } else say('NOW THE FUSE BOX. BY THE RIGHT DOOR', 4); wake(); if (a === 1) setTimeout(() => { if (state === 'play') { statues[0].k = 1; statues[0].t = -3; SFX.scrape(-.7, .3); } }, 900); if (a === 3 || a === 4) lightning(); } }
+  else item.hold = Math.max(0, item.hold - dt * 1.5);
+}
+function stepBox(dt) { const on = players.some(p => beamOn(p) && Math.hypot(p.bx - BOXP[0], p.by - BOXP[1]) < 105); if (on) { boxFill += dt / 3.2; if (Math.random() < dt * 9) { SFX.sizzle(.75); ember.push({ x: BOXP[0] + rnd(-20, 20), y: BOXP[1] + rnd(-40, 40), vx: rnd(-160, 60), vy: rnd(-160, 40), t: rnd(.3, .7), c: '150,210,255' }); } if (boxFill >= 1) { act = BOSS; startAct = BOSS; actT = 0; bossStart(); } } else boxFill = Math.max(0, boxFill - dt * .25); }
+
+/* ------------------------------ the Housekeeper ------------------------------ */
+function bossStart() { statues.forEach(s => { s.on = false; }); boss = { st: 'reveal', t: 0, hp: 3, at: 0, burn: 0, pose: 0, dark: 1, rec: 0, x: 0, y: 4.35, z: 2.55, n: 0 }; item = null; SFX.power(); }
+const flick = () => players.forEach(p => p.flick = .05);
+function bossNext() { const o = boss.at; let k; do k = Math.random() * 6 | 0; while (k === o); if (boss.n === 0) k = 0; const [x, y, z] = KEEP[k]; Object.assign(boss, { st: 'far', t: 0, at: k, x, y, z, burn: 0, pose: 0, rec: 0, dodged: 0 }); boss.n++; SFX.keys(x / 4); }
+function stepBoss(dt) {
+  const b = boss; b.t += dt; b.rec = Math.max(0, b.rec - dt); const nm = 'keeper' + (b.rec > 0 || b.burnT > .75 ? 2 : b.pose), q = boxOf(nm, b.x, b.y, b.z, 0); b.nm = nm; b.box = q.box; b.D = q.D;
+  if (b.st === 'reveal') {   // the power comes back for one heartbeat
+    lit = b.t < 1.5 ? (.86 + .14 * Math.sin(b.t * 9)) * Math.min(1, b.t * 5) : 0; if (b.t > 1.5 && !b.cut) { b.cut = 1; SFX.blackout(); SFX.sting(); shake = .5; } if (b.t > 3.6) { say(duo() ? 'CROSS BOTH BEAMS ON HER' : 'YOUR LIGHT AND THE LANTERN. BOTH ON HER', 4.5); bossNext(); const s = statues[2]; s.on = s.shown = true; s.k = 0; s.t = -3; } b.hidden = b.t > 1.6; return;
+  }
+  b.hidden = b.st === 'gone' || b.st === 'dead'; b.burnT = clamp(b.burn, 0, 1);
+  if (b.st === 'gone') { if (b.t > (b.hp ? 2 : 99)) bossNext(); return; }
+  if (b.st === 'burnt') { b.fx = b.t / 1.5; if (b.t > 1.5) { b.fx = 0; b.st = b.hp ? 'gone' : 'dead'; b.t = 0; if (b.hp === 2) { const s = statues[0]; s.on = s.shown = true; s.k = 1; s.t = -2; say('SHE HAS COMPANY', 2.6); } if (b.hp === 1) { const s = statues[1]; s.on = s.shown = true; s.k = 1; s.t = -2; } if (!b.hp) win(); } return; }
+  const c = [(b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2], hw = Math.max(70, (b.box[2] - b.box[0]) * .4), hh = (b.box[3] - b.box[1]) / 2, on = p => Math.abs(p.bx - c[0]) < hw + 60 && Math.abs(p.by - c[1]) < hh + 40; let n = 0; for (const p of players) if (beamOn(p) && on(p)) n++; if (lantern && Math.abs(lantern.x - c[0]) < hw + 150 && Math.abs(lantern.y - c[1]) < hh + 90) n++;
+  b.n2 = n; b.dark = lerp(b.dark, n > 1 ? 1.25 : .55, dt * 6);
+  if (n > 1) { b.burn += dt / (b.st === 'near' ? 1.3 : 2.4); shake = Math.max(shake, b.burn * .25); if (Math.random() < dt * 30) ember.push({ x: rnd(b.box[0], b.box[2]) * .6 + c[0] * .4, y: rnd(b.box[1], b.box[3]), vx: rnd(-50, 50), vy: rnd(-260, -90), t: rnd(.5, 1.2), c: '255,150,60' }); if (Math.random() < dt * 8) SFX.sizzle(c[0] / 960 - 1); if (b.burn > .55 && b.st === 'far' && !b.dodged && b.hp < 3) { b.dodged = 1; const k = b.burn; let q; do q = Math.random() * 6 | 0; while (q === b.at); [b.x, b.y, b.z] = KEEP[q]; b.at = q; b.burn = k; b.t = Math.min(b.t, 3); b.dark = .3; SFX.wail(b.x / 4); flick(); return; } if (b.burn >= 1) { b.hp--; b.st = 'burnt'; b.t = 0; b.burn = 0; SFX.wail(c[0] / 960 - 1); lightning(.8); return; } } else b.burn = Math.max(0, b.burn - dt * .35);
+  if (!b.rec && b.st === 'far' && b.t > (duo() ? 7.5 : 10.5) - (3 - b.hp) * .8) { b.st = 'near'; b.t = 0; b.pose = 1; b.x = clamp(b.x * .3, -1, 1); b.y = -2.9; b.z = 0; SFX.sting(); say('SHE IS RIGHT THERE', 2, '#ffb4a8'); }
+  if (b.st === 'near' && !b.rec) { danger = 1; b.y -= dt * .24; if (b.t > (duo() ? 5.5 : 7)) { b.st = 'gone'; b.t = 0; attack('k'); } }
+}
+function win() { boss = null; statues.forEach(s => { s.on = false; s.gone = 0; }); item = null; lantern = null; go('won'); SFX.power(); say('', 0); msg = tip = null; if (!best || playT < best) { best = playT; try { localStorage.setItem('lightsout-foyer', best.toFixed(1)); } catch (e) { } } statues.forEach((s, i) => { s.shown = true; s.k = i === 2 ? 2 : 1 + (i & 1); }); }
+
+/* ------------------------------ small frights ------------------------------ */
+function ambience(dt) {
+  tickT -= dt; if (tickT < 0) { tickT = 1; tock ^= 1; if (lit < .5) SFX.tick(tock); } heartT -= dt; if (danger > .3 && heartT < 0) { heartT = 1.15 - danger * .6; SFX.heart(.25 + danger * .5); }
+  if (dreadG) { dreadG.gain.setTargetAtTime(state === 'title' ? .08 : live() ? .12 + danger * .55 + (boss ? .25 : 0) : 0, AC.currentTime, .6); dreadF.frequency.setTargetAtTime(240 + danger * 900, AC.currentTime, .5); }
+  boxMusic -= dt; if (boxMusic < 0) { boxMusic = rnd(38, 60); if (!boss) SFX.box(rnd(1, 1.4)); }
+  evT -= dt; if (evT < 0 && (state === 'play' || state === 'title')) { evT = state === 'title' ? rnd(7, 12) : rnd(6, 11); const k = Math.random(); if (k < .3 || state === 'title') lightning(rnd(.6, 1)); else if (k < .5) SFX.creak(rnd(-1, 1)); else if (k < .68) SFX.steps(rnd(-.8, 0)); else if (k < .85) SFX.whisper(pick([-.9, .9])); else SFX.keys(rnd(-1, 1)); }
+  if (state === 'play' && playT > 11 && act < NF && !tipSeen.gl) { tipSeen.gl = 1; glimpse = 1.1; lightning(1.1); } if (state === 'play' && act === 3 && actT > 5 && !tipSeen.gl2) { tipSeen.gl2 = 1; glimpse = 1.1; lightning(1.1); }
+  glimpse = Math.max(0, glimpse - dt);
+}
+
+/* ------------------------------ step ------------------------------ */
+function step(dt) {
+  clock += dt; stT += dt; for (const p of players) p.busy = 0;
+  if (keys.ArrowLeft || keys.ArrowRight || keys.ArrowUp || keys.ArrowDown) { const p = players[1], v = 760 * dt * W / VW; p.x = clamp(p.x + ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * v, 0, W); p.y = clamp(p.y + ((keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0)) * v, 0, H); }
+  for (const p of players) {
+    const v = toV(p); p.bx = lerp(p.bx, v.x, 1 - Math.exp(-dt * 26)); p.by = lerp(p.by, v.y, 1 - Math.exp(-dt * 26)); p.cool = Math.max(0, p.cool - dt); p.flash = Math.max(0, p.flash - dt * 2.5);
+    const want = (p.joined || (state === 'title' && p.seen)) && !(state === 'won' && stT > 1.4) && state !== 'over' && !(boss && boss.st === 'reveal' && boss.t > 1.5 && boss.t < 2.5) ? 1 : 0; p.on = lerp(p.on, want, 1 - Math.exp(-dt * 14)); if (Math.random() < dt * (danger > .8 ? 1.4 : .07)) p.flick = rnd(.15, .6); p.flick = lerp(p.flick, 1, 1 - Math.exp(-dt * 9));
+    const ds = [[0, 0], [-46, 0], [46, 0], [0, -46], [0, 46]].map(o => depthAt(p.bx + o[0], p.by + o[1])).sort((a, b) => a - b); let D = ds[2]; for (const s of sceneList) if (s.n !== 'fuse' && s.D < D && Math.abs(p.bx - (s.box[0] + s.box[2]) / 2) < (s.box[2] - s.box[0]) * .24 && p.by > s.box[1] && p.by < s.box[3]) D = s.D; p.dz = lerp(p.dz || 9, D, 1 - Math.exp(-dt * 12)); p.hit = unproj(p.bx, p.by, p.dz); const d = [p.hit[0] - p.L[0], p.hit[1] - p.L[1], p.hit[2] - p.L[2]], l = Math.hypot(...d); p.D = d.map(q => q / l);
+  }
+  if (state === 'play') { playT += dt; actT += dt; if (act === 0 && lit > 0) { if (actT > 1.6) { lit = 0; SFX.blackout(); lightning(.7); shake = .35; } } stepStatues(dt); if (state === 'play') { stepItem(dt); if (act === BOX) stepBox(dt); if (boss) stepBoss(dt); }
+    if (act === 0 && actT > 3) teach('look', 'FIND FIVE FUSES. HOLD YOUR LIGHT ON ONE TO TAKE IT', 6); if (act === 1 && actT > 4 && !duo()) teach('lamp', 'PRESS A OR B TO SET DOWN A LANTERN. IT WATCHES HER FOR YOU', 7); }
+  if (state === 'scare') { scare.t += dt; red = Math.max(0, .5 - scare.t * .4); if (scare.t > 1.15 && !scare.cut) { scare.cut = 1; } if (scare.t > 2.4) { if (candles <= 0) { go('over'); scare = null; } else { const w = scare.s; scare = null; go('play'); red = 0; for (const s of statues) { s.k = 0; s.t = -3.5; s.gone = 0; } if (w === 'k' && boss) { boss.st = 'gone'; boss.t = 0; } else if (boss && boss.st === 'near') { boss.st = 'gone'; boss.t = 0; } say(candles === 1 ? 'ONE CANDLE LEFT' : 'TWO CANDLES LEFT', 2.4, '#ffb4a8'); } } danger = 0; }
+  if (state === 'won') lit = lerp(lit, stT < .5 ? 0 : stT < .9 ? .35 : 1, 1 - Math.exp(-dt * (stT < .9 ? 40 : 1.6)));
+  if (state !== 'load') ambience(dt);
+  bolt.t = (bolt.t || 0) + dt; let m = .045 + .01 * Math.sin(clock * .7); for (let i = 0; i + 1 < bolt.length; i++) if (bolt.t >= bolt[i][0] && bolt.t < bolt[i + 1][0]) m += lerp(bolt[i][1], bolt[i + 1][1], (bolt.t - bolt[i][0]) / (bolt[i + 1][0] - bolt[i][0])); moonL = m;
+  flashL *= Math.exp(-dt * 6.5); if (flashL < .004) flashL = 0; shake = Math.max(0, shake - dt * 1.3); if (msg && (msg.s -= dt) < 0) msg = null; if (tip && !msg && (tip.s -= dt) < 0) tip = null; if (lantern) lantern.f = Math.min(1, lantern.f + dt * 3);
+  fade = lerp(fade, state === 'load' ? 0 : state === 'over' ? .16 : scare && scare.cut ? 0 : 1, 1 - Math.exp(-dt * (scare && scare.cut ? 60 : 3))); for (const e of ember) { e.t -= dt; e.x += e.vx * dt; e.y += e.vy * dt; e.vy += 160 * dt; } ember = ember.filter(e => e.t > 0); if (ember.length > 160) ember.splice(0, 40);
+}
+
+/* ------------------------------ picture ------------------------------ */
+let sceneList = []; const r1 = v => Math.round(v * 10) / 10;
+function buildScene() {
+  const L = []; if (scare && !scare.cut) { const t = Math.min(1, scare.t / .16), D = lerp(1.7, scare.who === 'lady5' ? .74 : 1.35, t * t) - scare.t * .03; const s = SPR[scare.who], k = CF / D, cz = scare.who === 'lady5' ? 1.66 : 2.42, j = () => rnd(-14, 14) * (1 - scare.t * .5), jx = j(), jy = j(); L.push({ n: scare.who, box: [960 + s[0] * k + jx, 540 - (s[3] - cz) * k + jy, 960 + s[2] * k + jx, 540 - (s[1] - cz) * k + jy], D, flip: 0, burn: 0, dark: 1 }); }
+  else {
+    for (const s of statues) if (s.shown && !(s.gone > .2 && s.gone < 1.35)) { const k = s.gone ? s.k : s.k, q = PATHS[s.i].st[k], b = boxOf('lady' + q[3], q[0], q[1], q[2], q[4]); L.push({ n: 'lady' + q[3], box: b.box.map(r1), D: b.D, flip: q[4], burn: 0, dark: 1 }); }
+    if (boss && !boss.hidden && boss.box) L.push({ n: boss.nm, box: boss.box.map(r1), D: boss.D, flip: 0, burn: boss.st === 'burnt' ? clamp(boss.fx, .01, 1) : boss.burn > .02 ? boss.burn * .33 : 0, dark: +(boss.dark || 1).toFixed(2) });
+    else if (glimpse > 0) { const b = boxOf('keeper0', 0, 4.35, 2.55); L.push({ n: 'keeper0', box: b.box.map(r1), D: b.D, flip: 0, burn: 0, dark: 1 }); }
+    if (item) { const s = SPR.fuse, k = CF / item.D * item.k; L.push({ n: 'fuse', box: [item.x + s[0] * k, item.y - s[3] * k, item.x + s[2] * k, item.y - s[1] * k].map(r1), D: item.D, flip: 0, burn: 0, dark: 1.1 }); }
+  } sceneList = L;
+}
+const txt = (t, x, y, s, c, al = 'center', sp = 0, a = 1) => { ctx.globalAlpha = a; ctx.font = `${s}px ${FS}`; if ('letterSpacing' in ctx) ctx.letterSpacing = sp + 'px'; ctx.textAlign = al; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(0,0,0,.75)'; ctx.fillText(t, x + 2, y + 3); ctx.fillStyle = c; ctx.fillText(t, x, y); ctx.globalAlpha = 1; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; };
+const motes = Array.from({ length: 90 }, () => ({ x: Math.random() * VW, y: Math.random() * VH, z: rnd(.5, 2.2), a: rnd(0, TAU) }));
+const glowC = {}; const glow = (rgb, x, y, r, a) => { let g = glowC[rgb]; if (!g) { g = glowC[rgb] = document.createElement('canvas'); g.width = g.height = 64; const q = g.getContext('2d'), d = q.createRadialGradient(32, 32, 0, 32, 32, 32); d.addColorStop(0, `rgba(${rgb},1)`); d.addColorStop(.25, `rgba(${rgb},.45)`); d.addColorStop(1, `rgba(${rgb},0)`); q.fillStyle = d; q.fillRect(0, 0, 64, 64); } ctx.globalAlpha = clamp(a, 0, 1); ctx.drawImage(g, x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1; };
+function candle(x, y, on) { ctx.fillStyle = on ? '#d9cba6' : '#5b564b'; ctx.beginPath(); ctx.roundRect(x - 9, y, 18, on ? 44 : 20, 3); ctx.fill(); ctx.fillStyle = '#6b5426'; ctx.fillRect(x - 16, y + (on ? 42 : 18), 32, 5); if (on) { const f = Math.sin(clock * 9 + x) * 2; ctx.globalCompositeOperation = 'lighter'; glow('255,170,70', x, y - 12, 44, .55); ctx.fillStyle = '#ffe6a0'; ctx.beginPath(); ctx.moveTo(x, y - 30 + f); ctx.quadraticCurveTo(x + 9, y - 10, x, y - 1); ctx.quadraticCurveTo(x - 9, y - 10, x, y - 30 + f); ctx.fill(); ctx.globalCompositeOperation = 'source-over'; } }
+function hud() {
+  ctx.setTransform(SC, 0, 0, SC, 0, 0); ctx.clearRect(0, 0, VW, VH); if (state === 'load') { txt('LIGHTS OUT', 960, 540, 60, '#6f6a60', 'center', 12); return; } if (scare) return;
+  ctx.globalCompositeOperation = 'lighter';
+  for (const m of motes) { m.x += Math.cos(m.a + clock * .13) * .25 * m.z; m.y += Math.sin(m.a + clock * .17) * .2 * m.z - .04; m.x = (m.x + VW) % VW; m.y = (m.y + VH) % VH; let l = 0; for (const p of players) if (p.on > .1) { const d = Math.hypot(m.x - p.bx, m.y - p.by); if (d < 190) l += (1 - d / 190) * p.on * p.flick; } if (flashL > .1) l += flashL * .6; if (l > .03) glow('255,240,215', m.x, m.y, 4 + m.z * 3, l * .8); }
+  if (lantern) { const x = lantern.x, y = lantern.y - 20, k = clamp(CF / lantern.P[2] / 190, .8, 2.2), f = .85 + .15 * Math.sin(clock * 13) * Math.sin(clock * 5); ctx.globalCompositeOperation = 'source-over'; ctx.save(); ctx.translate(x, y); ctx.scale(k, k); ctx.strokeStyle = '#1c1610'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(0, -24, 13, Math.PI, 0); ctx.stroke(); ctx.fillStyle = `rgba(255,190,95,${.75 * f})`; ctx.beginPath(); ctx.roundRect(-11, -20, 22, 34, 5); ctx.fill(); ctx.fillStyle = '#fff0c0'; ctx.beginPath(); ctx.ellipse(0, 0, 4, 9 * f, 0, 0, TAU); ctx.fill(); ctx.fillStyle = '#2a2118'; ctx.fillRect(-15, -26, 30, 7); ctx.fillRect(-15, 13, 30, 8); ctx.fillRect(-13, -20, 3, 34); ctx.fillRect(10, -20, 3, 34); ctx.restore(); ctx.globalCompositeOperation = 'lighter'; glow('255,170,70', x, y, 90 * k * f, .5); }
+  for (const e of ember) glow(e.c, e.x, e.y, 13, e.t * 1.6);
+  if (item) { let l = 0; for (const p of players) if (beamOn(p)) l = Math.max(l, 1 - Math.hypot(p.bx - item.x, p.by - item.y) / 230); if (l > 0) { const a = l * (.5 + .5 * Math.sin(clock * 6)); glow('255,220,150', item.x, item.y, 60, .35 * l); ctx.strokeStyle = `rgba(255,240,200,${a})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(item.x - 34 * a, item.y - 10); ctx.lineTo(item.x + 34 * a, item.y - 10); ctx.moveTo(item.x, item.y - 10 - 34 * a); ctx.lineTo(item.x, item.y - 10 + 34 * a); ctx.stroke(); } }
+  if (state === 'play' && act === BOX) { const a = .4 + .3 * Math.sin(clock * 5); glow('255,60,40', BOXP[0], BOXP[1] - 78, 26, a); }
+  if (boss && !boss.hidden && boss.box && lit < .5 && boss.st !== 'burnt') { const b = boss.box, w = b[2] - b[0], h = b[3] - b[1], e = boss.pose === 1 ? [.468, .1] : [.5, .113], q = proj(boss.x, boss.y, boss.z + [2.52, 2.62, 2.5][boss.pose]), s = q.k * .036; if (!boss.rec) for (const d of [-1, 1]) { glow('255,120,60', q.x + d * s + (boss.pose ? .02 * q.k : 0), q.y + (boss.pose ? d * s * .4 : 0), 6 + q.k * .035, .9); } }
+  ctx.globalCompositeOperation = 'source-over';
+  const ring = (x, y, r, k, c) => { ctx.lineWidth = 7; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.stroke(); ctx.strokeStyle = c; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(x, y, r, -TAU / 4, -TAU / 4 + TAU * clamp(k, 0, 1)); ctx.stroke(); };
+  if (item && item.hold > .02) ring(item.x, item.y, 54, item.hold / HOLD, '#ffdf9a'); if (state === 'play' && act === BOX && boxFill > .01) ring(BOXP[0], BOXP[1], 74, boxFill, '#9fd8ff'); if (boss && boss.burn > .02 && boss.box) ring((boss.box[0] + boss.box[2]) / 2, clamp(boss.box[1] + (boss.box[3] - boss.box[1]) * .4, 120, 900), 84, boss.burn, '#ffab5c');
+  // aim: a small ring that fills as the flash recharges
+  for (const p of players) if (p.on > .3 && (p.joined || state === 'title')) { const c = PC[p.i], r = 15; ctx.globalAlpha = .75; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.beginPath(); ctx.arc(p.bx, p.by, r + 1.5, 0, TAU); ctx.stroke(); ctx.strokeStyle = p.cool > 0 ? '#8a5a4a' : c; ctx.beginPath(); ctx.arc(p.bx, p.by, r, -TAU / 4, -TAU / 4 + TAU * (1 - p.cool / 7)); ctx.stroke(); ctx.fillStyle = c; ctx.beginPath(); ctx.arc(p.bx, p.by, 3, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+  if (state === 'play') {
+    for (let i = 0; i < 3; i++) candle(70 + i * 52, 990, i < candles);
+    for (let i = 0; i < NF; i++) { const x = 1846 - i * 52, on = NF - 1 - i < fuses; ctx.globalAlpha = on ? 1 : .35; ctx.strokeStyle = '#b9a578'; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(x - 15, 985, 30, 54, 6); ctx.stroke(); if (on) { ctx.fillStyle = '#d6a64a'; ctx.beginPath(); ctx.roundRect(x - 12, 988, 24, 48, 4); ctx.fill(); ctx.fillStyle = '#f0e3c0'; ctx.fillRect(x - 12, 1000, 24, 24); ctx.fillStyle = '#b8302a'; ctx.fillRect(x - 12, 1009, 24, 6); } ctx.globalAlpha = 1; }
+    if (boss && boss.st !== 'reveal') for (let i = 0; i < 3; i++) { ctx.fillStyle = i < boss.hp ? '#ff8a4a' : 'rgba(255,255,255,.14)'; ctx.beginPath(); ctx.arc(960 + (i - 1) * 40, 1012, 9, 0, TAU); ctx.fill(); }
+    if (msg) { const a = clamp(Math.min(msg.s * 2, (msg.T - msg.s) * 3), 0, 1); txt(msg.t, 960, 130, 60, msg.c, 'center', 8, a); } else if (tip) txt(tip.t, 960, 930, 38, '#d8cfb9', 'center', 2, clamp(Math.min(tip.s * 2, (tip.T - tip.s) * 3), 0, 1));
+  }
+  if (state === 'title') { const f = .86 + .14 * Math.sin(clock * 2.1) * Math.sin(clock * 7.3); txt('LIGHTS OUT', 960, 330, 190, '#efe6cf', 'center', 26, f); txt('THE FOYER', 960, 470, 44, '#b9ac8e', 'center', 18);
+    for (const p of players) txt(p.joined ? 'LIGHT ' + (p.i + 1) + ' READY' : p.i ? 'SECOND LIGHT: SHOOT TO JOIN' : 'SHOOT TO JOIN', p.i ? 1400 : 520, 760, 34, p.joined ? PC[p.i] : '#8d8676', 'center', 3); txt(best ? 'BEST ' + tm(best) + '.   PLAY IT IN THE DARK' : 'PLAY IT IN THE DARK', 960, 1010, 30, '#8d8676', 'center', 5); }
+  if (state === 'over') { txt('THE HOUSE KEEPS YOU', 960, 470, 104, '#d8503f', 'center', 12, clamp(stT, 0, 1)); txt(fuses + ' OF 5 FUSES FOUND', 960, 600, 40, '#a89f8c', 'center', 5); }
+  if (state === 'won' && stT > 2.6) { const a = clamp(stT - 2.6, 0, 1); ctx.fillStyle = `rgba(8,5,3,${.55 * a})`; ctx.fillRect(0, 400, VW, 330); txt('THE FOYER IS LIT', 960, 490, 110, '#ffe7b0', 'center', 12, a); txt('TIME ' + tm(playT) + '     SCARES ' + scares, 960, 605, 44, '#e8d6b0', 'center', 4, a); if (stT > 4.2) txt('NOBODY REMEMBERS THE STATUES STANDING THERE', 960, 680, 34, '#cbb892', 'center', 3, clamp(stT - 4.2, 0, 1)); }
+  for (const [n, x, y, w, h, t] of BTN()) { const hot = players.some(p => p.on > .3 && Math.abs(p.bx - x) < w / 2 + 20 && Math.abs(p.by - y) < h / 2 + 14); ctx.fillStyle = hot ? 'rgba(120,90,45,.75)' : 'rgba(20,16,12,.72)'; ctx.strokeStyle = hot ? '#ffe2a6' : '#8f7d58'; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, 10); ctx.fill(); ctx.stroke(); txt(t, x, y + 2, 40, hot ? '#fff3d6' : '#d8c9a4', 'center', 6); }
+}
+const tm = s => (s / 60 | 0) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+function draw() {
+  buildScene(); const sh = shake * shake * 26; glc.style.transform = sh > .3 ? `translate(${rnd(-sh, sh)}px,${rnd(-sh, sh)}px) scale(1.04)` : '';
+  if (GLR) { GLR.scene(sceneList, clock); const c = [[.72, .95, 1.3], [1.3, .92, .52]], LP = [], LD = [], LC = [], HP = []; players.forEach((p, i) => { LP.push(...p.L); LD.push(...p.D); LC.push(...c[i]); const l = Math.max(.3, p.dz - .35); HP.push(...unproj(p.bx, p.by, l)); });
+    const sc = scare && !scare.cut, dim = state === 'title' ? .9 : 1; GLR.light({ time: clock % 1000, moon: moonL * (sc ? .2 : 1), lit: lit * (state === 'won' ? .96 + .04 * Math.sin(clock * 11) * Math.sin(clock * 3.1) : 1), fl: sc ? .16 + .5 * Math.exp(-scare.t * 1.6) : flashL, fade, red, LP, LD, LC, HP, FP: sc ? [.12, -.62, .3] : [0, .45, -.1], lon: players.map(p => sc ? 0 : p.on * p.flick * dim), lan: lantern && !sc ? [...lantern.P, lantern.f * (.92 + .08 * Math.sin(clock * 13) * Math.sin(clock * 5))] : [0, 0, 9, 0] }); }
+  hud();
+}
+/* ------------------------------ loop: drops the resolution by itself on a slow machine ------------------------------ */
+let last = 0, fN = 0, fT = 0;
+function loop(t) { requestAnimationFrame(loop); const ms = t - last; last = t; const dt = Math.min(.05, ms / 1000); if (state !== 'load' && ms < 250) { fN++; fT += ms; if (fN >= 80) { const a = fT / fN; fN = fT = 0; if (a > 20.5 && Q > .45) { Q = Math.max(.45, Q * .82); resize(); } } } step(dt); draw(); }
+(async () => {
+  resize(); addEventListener('resize', resize); requestAnimationFrame(loop); const im = {}; await Promise.all(Object.keys(ASSETS).map(k => new Promise((r, x) => { const i = new Image(); i.onload = () => { im[k] = i; r(); }; i.onerror = x; i.src = ASSETS[k]; })));
+  const c = document.createElement('canvas'); c.width = ZW; c.height = ZH; const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingEnabled = false; g.drawImage(im.room_z, 0, 0, ZW, ZH); const d = g.getImageData(0, 0, ZW, ZH).data; zmap = new Float32Array(ZW * ZH); for (let i = 0; i < zmap.length; i++) zmap[i] = (d[i * 4] * 256 + d[i * 4 + 1]) / 65535 * 20;
+  GLR = initGL(im); if (!GLR) { txt('THIS BROWSER CANNOT DO THE LIGHTING (WEBGL 2)', 960, 640, 34, '#d8503f'); return; } GLR.size(); ASSETS = null; toTitle();
+})();
+</script>
+<script src="../../arcade-back.js"></script>
+</body>
+</html>
